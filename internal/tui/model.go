@@ -74,6 +74,8 @@ type Model struct {
 	mirrorInFlight int
 	// width is the terminal's, for trimming titles; 0 until known.
 	width int
+	// height is the terminal's, for scrolling the rows; 0 until known.
+	height int
 	// confirmCVE is true while the checklist screen asks before requesting a
 	// CVE for listID.
 	confirmCVE bool
@@ -168,7 +170,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.afterRefresh()
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
+		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case runDoneMsg:
 		return m.runDone(msg)

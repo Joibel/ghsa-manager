@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -50,25 +51,45 @@ func (m Model) View() string {
 		queueIDs = append(queueIDs, e.GHSA)
 	}
 	lists := render.Checklists(m.snap, s.Checks, m.deps.Supported)
-	var b strings.Builder
 	if a, ok := m.advisory(m.listID); ok {
-		b.WriteString(m.checklistView(st, a, lists[a.ID], s.Checks[a.ID]))
-		b.WriteString("\n" + m.footer(s) + "\n")
-		return b.String()
+		head, body, first, last := m.checklistView(st, a, lists[a.ID], s.Checks[a.ID])
+		return m.frame([]string{head, ""}, body, first, last, m.footer(s))
 	}
-	b.WriteString(st.header.Render(fmt.Sprintf(" %-2s %-20s %-14s %-4s %-12s %-4s %-15s %-30s %s",
-		"Q", "GHSA", "STATE", "REL", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")) + "\n")
+	head := st.header.Render(fmt.Sprintf(" %-2s %-20s %-14s %-4s %-12s %-4s %-15s %-30s %s",
+		"Q", "GHSA", "STATE", "REL", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS"))
 	rows := m.rows()
 	cursor := m.cursor(rows)
+	body := make([]string, 0, len(rows))
 	for i, r := range rows {
 		line := m.rowText(st, r, s, queueIDs, lists[r.adv.ID])
 		if i == cursor {
 			line = st.selected.Render(line)
 		}
-		b.WriteString(line + "\n")
+		body = append(body, line)
 	}
-	b.WriteString("\n" + m.footer(s) + "\n")
-	return b.String()
+	return m.frame([]string{head}, body, cursor, cursor, m.footer(s))
+}
+
+// frame joins a screen's fixed head lines, its body and its footer. When they
+// don't all fit the terminal, it shows only the part of the body around lines
+// first to last (the selection), so the head and footer stay on screen.
+func (m Model) frame(head, body []string, first, last int, footer string) string {
+	foot := append([]string{""}, strings.Split(footer, "\n")...)
+	if m.height > 0 {
+		body = window(body, first, last, max(1, m.height-len(head)-len(foot)))
+	}
+	return strings.Join(slices.Concat(head, body, foot), "\n")
+}
+
+// window is the height lines of lines that hold first to last, centred where
+// there's room. If first to last is taller than height, it starts at first.
+func window(lines []string, first, last, height int) []string {
+	if len(lines) <= height {
+		return lines
+	}
+	start := first - max(0, height-(last-first+1))/2
+	start = max(0, min(len(lines)-height, start))
+	return lines[start : start+height]
 }
 
 func (m Model) rowText(st styles, r row, s *state.State, queueIDs []string, cl model.Checklist) string {

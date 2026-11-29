@@ -104,19 +104,21 @@ func (m Model) confirmCVERequest(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 }
 
-// checklistView is the checklist screen (mockup C): a header, then one line
-// per cursor line, each with its mark, label and detail.
-func (m Model) checklistView(st styles, a model.Advisory, cl model.Checklist, c model.Checks) string {
+// checklistView is the checklist screen (mockup C): its header, then its body
+// lines, one per cursor line plus any detail lines under it. The two ints are
+// the first and last body lines of the selected cursor line and its detail.
+func (m Model) checklistView(st styles, a model.Advisory, cl model.Checklist, c model.Checks) (string, []string, int, int) {
 	results := make(map[model.Item]model.ItemResult, len(cl.Results))
 	for _, r := range cl.Results {
 		results[r.Item] = r
 	}
 	head := fmt.Sprintf(" %s  %s  %s", a.ID, render.CountText(cl),
 		statusStyle(st, a.StatusWith(cl)).Render(render.StatusText(a, cl)))
-	var b strings.Builder
-	b.WriteString(head + m.title(a, lipgloss.Width(head)) + "\n\n")
+	head += m.title(a, lipgloss.Width(head))
 	lines := m.listLines(cl)
 	cursor := min(m.listCursor, len(lines)-1)
+	var body []string
+	var first, last int
 	for i, l := range lines {
 		r := results[l.item]
 		var text string
@@ -130,13 +132,14 @@ func (m Model) checklistView(st styles, a model.Advisory, cl model.Checklist, c 
 		}
 		if i == cursor {
 			text = st.selected.Render(text)
+			first, last = len(body), len(body)+len(more)
 		}
-		b.WriteString(text + "\n")
+		body = append(body, text)
 		for _, d := range more {
-			b.WriteString(strings.Repeat(" ", detailIndent) + d + "\n")
+			body = append(body, strings.Repeat(" ", detailIndent)+d)
 		}
 	}
-	return b.String()
+	return head, body, first, last
 }
 
 func stateMark(st styles, s model.ItemState) string {
