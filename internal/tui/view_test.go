@@ -62,6 +62,8 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	assert.Equal(t, height, strings.Count(v, "\n")+1, "the screen is exactly the terminal's height")
 	assert.Contains(t, v, "AUTHOR", "the header stays")
 	assert.Contains(t, v, "running 3/3", "the footer stays")
+	assert.Contains(t, v, "↓ 3 more")
+	assert.NotContains(t, v, "↑")
 
 	for range rows {
 		m = key(m, "down")
@@ -71,14 +73,20 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	assert.Contains(t, v, "AUTHOR")
 	assert.Contains(t, v, rows[len(rows)-1].adv.ID, "the selected last row is in view")
 	assert.NotContains(t, v, rows[0].adv.ID, "the top rows have scrolled off")
+	assert.Contains(t, v, "↑ 3 more")
+	assert.NotContains(t, v, "↓")
 }
 
-func TestWindow(t *testing.T) {
+func TestScroll(t *testing.T) {
 	lines := strings.Split("0 1 2 3 4 5 6 7 8 9", " ")
-	assert.Equal(t, lines, window(lines, 9, 9, 10), "everything fits")
-	assert.Equal(t, []string{"0", "1", "2"}, window(lines, 0, 0, 3), "the top")
-	assert.Equal(t, []string{"4", "5", "6"}, window(lines, 5, 5, 3), "centred")
-	assert.Equal(t, []string{"7", "8", "9"}, window(lines, 9, 9, 3), "the bottom")
-	assert.Equal(t, []string{"4", "5", "6"}, window(lines, 4, 6, 3), "a block that just fits")
-	assert.Equal(t, []string{"4", "5"}, window(lines, 4, 8, 2), "a block too tall starts at its top")
+	st := newStyles()
+	sc := func(first, last, height int) string {
+		return strings.Join(scroll(st, lines, first, last, height), "|")
+	}
+	assert.Equal(t, "0|1|2|3|4|5|6|7|8|9", sc(9, 9, 10), "everything fits")
+	assert.Equal(t, "0|1|2|3|"+st.dim.Render(" ↓ 6 more"), sc(0, 0, 5), "the top")
+	assert.Equal(t, st.dim.Render(" ↑ 4 more")+"|4|5|6|"+st.dim.Render(" ↓ 3 more"), sc(5, 5, 5), "the middle")
+	assert.Equal(t, st.dim.Render(" ↑ 6 more")+"|6|7|8|9", sc(9, 9, 5), "the bottom")
+	assert.Equal(t, st.dim.Render(" ↑ 4 more")+"|4|5|6|"+st.dim.Render(" ↓ 3 more"), sc(4, 6, 5), "a block that just fits")
+	assert.Equal(t, "4|5", sc(4, 8, 2), "too short for markers; a block too tall starts at its top")
 }

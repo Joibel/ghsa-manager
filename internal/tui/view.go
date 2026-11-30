@@ -53,7 +53,7 @@ func (m Model) View() string {
 	lists := render.Checklists(m.snap, s.Checks, m.deps.Supported)
 	if a, ok := m.advisory(m.listID); ok {
 		head, body, first, last := m.checklistView(st, a, lists[a.ID], s.Checks[a.ID])
-		return m.frame([]string{head, ""}, body, first, last, m.footer(s))
+		return m.frame(st, []string{head, ""}, body, first, last, m.footer(s))
 	}
 	head := st.header.Render(fmt.Sprintf(" %-2s %-20s %-14s %-4s %-12s %-4s %-15s %-30s %s",
 		"Q", "GHSA", "STATE", "REL", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS"))
@@ -67,29 +67,58 @@ func (m Model) View() string {
 		}
 		body = append(body, line)
 	}
-	return m.frame([]string{head}, body, cursor, cursor, m.footer(s))
+	return m.frame(st, []string{head}, body, cursor, cursor, m.footer(s))
 }
 
 // frame joins a screen's fixed head lines, its body and its footer. When they
 // don't all fit the terminal, it shows only the part of the body around lines
 // first to last (the selection), so the head and footer stay on screen.
-func (m Model) frame(head, body []string, first, last int, footer string) string {
+func (m Model) frame(st styles, head, body []string, first, last int, footer string) string {
 	foot := append([]string{""}, strings.Split(footer, "\n")...)
 	if m.height > 0 {
-		body = window(body, first, last, max(1, m.height-len(head)-len(foot)))
+		body = scroll(st, body, first, last, max(1, m.height-len(head)-len(foot)))
 	}
 	return strings.Join(slices.Concat(head, body, foot), "\n")
 }
 
-// window is the height lines of lines that hold first to last, centred where
-// there's room. If first to last is taller than height, it starts at first.
-func window(lines []string, first, last, height int) []string {
+// scroll fits lines into height, keeping first to last in view. A marker line
+// at either end counts the lines hidden beyond it; below three lines there's
+// no room for markers.
+func scroll(st styles, lines []string, first, last, height int) []string {
 	if len(lines) <= height {
 		return lines
 	}
+	if height < 3 {
+		start := window(len(lines), first, last, height)
+		return lines[start : start+height]
+	}
+	// Leave a line for each marker, then give back the one an end in view
+	// doesn't need.
+	start := window(len(lines), first, last, height-2)
+	end := start + height - 2
+	switch {
+	case start == 0:
+		end++
+	case end == len(lines):
+		start--
+	}
+	out := make([]string, 0, height)
+	if start > 0 {
+		out = append(out, st.dim.Render(fmt.Sprintf(" ↑ %d more", start)))
+	}
+	out = append(out, lines[start:end]...)
+	if end < len(lines) {
+		out = append(out, st.dim.Render(fmt.Sprintf(" ↓ %d more", len(lines)-end)))
+	}
+	return out
+}
+
+// window is where a view of height lines starts in n lines (n > height) so it
+// holds first to last, centred where there's room. If first to last is taller
+// than height, it starts at first.
+func window(n, first, last, height int) int {
 	start := first - max(0, height-(last-first+1))/2
-	start = max(0, min(len(lines)-height, start))
-	return lines[start : start+height]
+	return max(0, min(n-height, start))
 }
 
 func (m Model) rowText(st styles, r row, s *state.State, queueIDs []string, cl model.Checklist) string {
