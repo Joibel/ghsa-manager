@@ -105,12 +105,16 @@ func (rep Report) Record() *model.Rehearsal {
 	return rec
 }
 
+// Timeout bounds a rehearsal, from the screen or the command line: it fetches
+// every set PR, and the first one fetches upstream's whole history.
+const Timeout = 15 * time.Minute
+
 // Run merges the set in order onto upstream's branch heads, as releasing each
 // advisory in turn would, and reports how each entry fared. An advisory with a
 // PR that doesn't merge drops as a whole. A failure to fetch anything aborts
 // the run.
 func Run(ctx context.Context, r *Repo, upstream string, set []Entry, now time.Time) (Report, error) {
-	unlock, err := r.Lock()
+	unlock, err := r.Lock(ctx)
 	if err != nil {
 		return Report{}, err
 	}

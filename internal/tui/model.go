@@ -31,8 +31,6 @@ const (
 	runTimeout = 25 * time.Minute
 	// callTimeout bounds a single re-run or report call.
 	callTimeout = 2 * time.Minute
-	// rehearseTimeout bounds a merge rehearsal, which fetches every set PR.
-	rehearseTimeout = 15 * time.Minute
 )
 
 // Deps is everything the screen does outside itself. cmd wires the real
@@ -471,7 +469,7 @@ func (m Model) rehearseSet() (Model, tea.Cmd) {
 	m.rehearsing = true
 	run := m.deps.Rehearse
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), rehearseTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), rehearse.Timeout)
 		defer cancel()
 		rep, err := run(ctx, set)
 		return rehearseDoneMsg{rep: rep, err: err}

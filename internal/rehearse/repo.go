@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -70,16 +71,31 @@ func mkdirPrivate(dir string) error {
 	return nil
 }
 
-// Lock takes an exclusive flock on dir+".lock", waiting for any other holder.
-func (r *Repo) Lock() (func() error, error) {
+// lockPoll is how long Lock waits between tries while another holds the lock.
+const lockPoll = 100 * time.Millisecond
+
+// Lock takes an exclusive flock on dir+".lock", waiting for any other holder
+// until ctx is done.
+func (r *Repo) Lock(ctx context.Context) (func() error, error) {
 	path := r.Dir + ".lock"
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the tool's own lock file
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 	fd := int(f.Fd())
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
-		return nil, errors.Join(fmt.Errorf("locking %s: %w", path, err), f.Close())
+	for {
+		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			return nil, errors.Join(fmt.Errorf("locking %s: %w", path, err), f.Close())
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(fmt.Errorf("waiting for another rehearsal: %w", ctx.Err()), f.Close())
+		case <-time.After(lockPoll):
+		}
 	}
 	return func() error {
 		// Closing also releases the lock; unlock first so it isn't left to GC.

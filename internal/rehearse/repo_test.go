@@ -1,6 +1,8 @@
 package rehearse
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -264,12 +266,12 @@ func assertInOrder(t *testing.T, args []string, want ...string) {
 
 func TestLockSerialises(t *testing.T) {
 	r := &Repo{Dir: filepath.Join(t.TempDir(), "x.git")}
-	unlock, err := r.Lock()
+	unlock, err := r.Lock(t.Context())
 	require.NoError(t, err)
 
 	got := make(chan error, 1)
 	go func() {
-		unlock2, err := r.Lock()
+		unlock2, err := r.Lock(t.Context())
 		if err == nil {
 			err = unlock2()
 		}
@@ -286,5 +288,34 @@ func TestLockSerialises(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("a second Lock didn't return after the first unlocked")
+	}
+}
+
+func TestLockGivesUpWhenCancelled(t *testing.T) {
+	r := &Repo{Dir: filepath.Join(t.TempDir(), "x.git")}
+	unlock, err := r.Lock(t.Context())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, unlock()) }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	got := make(chan error, 1)
+	go func() {
+		unlock2, err := r.Lock(ctx)
+		if err == nil {
+			err = errors.Join(errors.New("a second Lock took the held lock"), unlock2())
+		}
+		got <- err
+	}()
+	select {
+	case <-got:
+		t.Fatal("a second Lock returned before it was cancelled")
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-got:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled Lock didn't return while another held the lock")
 	}
 }

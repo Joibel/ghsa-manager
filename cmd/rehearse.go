@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -51,7 +52,9 @@ rehearsal couldn't run, not when it finds collisions.`,
 				}
 				return nil
 			}
-			rep, err := rehearseSet(c.Context(), repos.Upstream, set)
+			ctx, cancel := context.WithTimeout(c.Context(), rehearse.Timeout)
+			defer cancel()
+			rep, err := rehearseSet(ctx, repos.Upstream, set)
 			if err != nil {
 				return fmt.Errorf("rehearsing the release set: %w", err)
 			}
