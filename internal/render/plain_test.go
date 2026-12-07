@@ -58,6 +58,9 @@ func TestPlain(t *testing.T) {
 func TestCIText(t *testing.T) {
 	now := fetchedAt()
 	assert.Equal(t, "never", CIText(model.FixPR{HeadSHA: h1}, now))
+	assert.Equal(t, "never (start failed: conflicts with main; rebase the GHSA PR)",
+		CIText(model.FixPR{HeadSHA: h1, StartError: "conflicts with main; rebase the GHSA PR"}, now),
+		"a PR that never ran still shows why it couldn't start")
 	assert.Equal(t, "● running", CIText(model.FixPR{HeadSHA: h1, CI: model.CI{State: model.CIRunning, RunHeadSHA: h1}}, now))
 	assert.Equal(t, "✓ green 5m ago (stale)", CIText(model.FixPR{HeadSHA: h1, CI: model.CI{State: model.CIGreen, RunHeadSHA: old, FinishedAt: now.Add(-5 * time.Minute)}}, now))
 	assert.Equal(t, "? unconfirmed 3d ago (base moved)", CIText(model.FixPR{HeadSHA: h1, CI: model.CI{

@@ -42,7 +42,7 @@ func CIText(p model.FixPR, now time.Time) string {
 	var s string
 	switch p.CI.State {
 	case model.CINever:
-		return "never"
+		s = "never"
 	case model.CIRunning:
 		s = "● running"
 	case model.CIGreen:
