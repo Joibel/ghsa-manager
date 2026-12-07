@@ -106,6 +106,16 @@ type Layout struct {
 	Others []Group
 }
 
+// SetIDs are the IDs of the set's advisories in order: the set a rehearsal
+// runs on.
+func (l Layout) SetIDs() []string {
+	ids := make([]string, len(l.Set))
+	for i, a := range l.Set {
+		ids[i] = a.ID
+	}
+	return ids
+}
+
 // compareAge orders advisories by their oldest PR, oldest first, those with no
 // PRs last.
 func compareAge(a, b model.Advisory) int {

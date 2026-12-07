@@ -83,7 +83,7 @@ func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]m
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
 	} else {
-		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(set, snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips)))
+		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(layout.SetIDs(), snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips)))
 		fmt.Fprintln(&b, ColumnHeader(true))
 		for i, a := range layout.Set {
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], &SetCells{Pos: i + 1, Merge: MergeText(reh, a.ID)})

@@ -78,6 +78,7 @@ func TestArrange_Set(t *testing.T) {
 	advs := []model.Advisory{adv(a), adv(b), adv(c)}
 	l := Arrange(advs, []string{c, "GHSA-missing", a}, ByAdvisory)
 	assert.Equal(t, []string{c, a}, ids(l.Set))
+	assert.Equal(t, []string{c, a}, l.SetIDs())
 	assert.Equal(t, []Group{{Advisories: []model.Advisory{advs[1]}}}, l.Others)
 }
 

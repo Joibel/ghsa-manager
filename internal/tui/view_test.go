@@ -208,6 +208,15 @@ func TestMergeColumn(t *testing.T) {
 	assert.NotContains(t, v, "c.go")
 }
 
+func TestSetHeaderFreshnessSkipsPublished(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
+	m := load(t, newModel(t, f), f)
+	// Published since the last fetch pruned the set: the rehearsal skips it.
+	setState(t, m, []string{"GHSA-zzzz-zzzz-zzzz", idD, idA}, "")
+	m = runRehearsal(t, m)
+	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
+}
+
 func TestSetHeaderFreshness(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
 	f.snap.UpstreamTips = map[string]string{"main": "m1", "release-4.1": "r1"}

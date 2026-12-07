@@ -120,6 +120,21 @@ func TestPlainReleaseSet(t *testing.T) {
 	assert.Contains(t, lines[8], "GHSA-dddd-eeee-ffff")
 }
 
+func TestPlainReleaseSetSkipsPublished(t *testing.T) {
+	// The set's first advisory was published, so the rehearsal ran on the rest.
+	snap := snapshot()
+	set := []string{"GHSA-zzzz-zzzz-zzzz", "GHSA-dddd-eeee-ffff"}
+	reh := &model.Rehearsal{
+		At:      fetchedAt().Add(-time.Minute),
+		Order:   []string{"GHSA-dddd-eeee-ffff"},
+		Heads:   map[string]string{model.HeadKey("GHSA-dddd-eeee-ffff", 1): h1},
+		Results: map[string]string{"GHSA-dddd-eeee-ffff": "clean"},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2), set, reh))
+	assert.Equal(t, "RELEASE SET · 1 picked · rehearsal 13:59 (current)", strings.Split(buf.String(), "\n")[0])
+}
+
 func TestPlainReleaseSetColumns(t *testing.T) {
 	snap := snapshot()
 	set := []string{"GHSA-aaaa-bbbb-cccc"}

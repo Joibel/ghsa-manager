@@ -513,7 +513,7 @@ func (m Model) rows(s *state.State) []row {
 	if len(l.Set) > 0 {
 		reh := s.Rehearsal
 		rows = append(rows,
-			row{kind: rowHeading, text: render.SetHeader(len(l.Set), reh, reh.Freshness(s.Set, m.snap.Advisories), reh.UpstreamMoved(m.snap.UpstreamTips))},
+			row{kind: rowHeading, text: render.SetHeader(len(l.Set), reh, reh.Freshness(l.SetIDs(), m.snap.Advisories), reh.UpstreamMoved(m.snap.UpstreamTips))},
 			row{kind: rowColumns, text: render.ColumnHeader(true)})
 		for i, a := range l.Set {
 			rows = appendAdvisory(rows, a, i+1, m.conflictRows(reh, a.ID))
