@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -223,7 +224,7 @@ func TestMark_QueuesNonGreenPRs(t *testing.T) {
 func TestToTop_ReordersTheQueueNotTheRows(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	rowsBefore := m.rows()
+	rowsBefore := m.rows(m.loadState())
 	m = key(m, "c")
 	m = key(m, "down") // PR rows of GHSA-aaaa
 	m = key(m, "down")
@@ -236,7 +237,7 @@ func TestToTop_ReordersTheQueueNotTheRows(t *testing.T) {
 	assert.Equal(t, idD, q[0].GHSA)
 	m = key(m, "b")
 	assert.Equal(t, idA, queueOf(t, m)[0].GHSA)
-	assert.Equal(t, rowsBefore, m.rows(), "marking and reordering the queue don't move rows")
+	assert.Equal(t, rowsBefore, m.rows(m.loadState()), "marking and reordering the queue don't move rows")
 }
 
 func TestNothingToRunIsANote(t *testing.T) {
@@ -480,4 +481,157 @@ func TestReportNowKeepsTheQueue(t *testing.T) {
 	flatten(cmd)
 	assert.Equal(t, []string{idA}, f.reported)
 	assert.NotEmpty(t, queueOf(t, m))
+}
+
+const idG = "GHSA-gggg-hhhh-iiii"
+
+// setState writes the release set (and sort) into the model's state file.
+func setState(t *testing.T, m Model, set []string, sort string) {
+	t.Helper()
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Set, s.Sort = set, sort
+		return nil
+	}))
+}
+
+func stateOf(t *testing.T, m Model) *state.State {
+	t.Helper()
+	s, err := state.Load(m.deps.StatePath)
+	require.NoError(t, err)
+	return s
+}
+
+// selectedRow is the row under the cursor, which must be selectable.
+func selectedRow(t *testing.T, m Model) row {
+	t.Helper()
+	sel, ok := m.selected()
+	require.True(t, ok)
+	return sel
+}
+
+func TestToggleSet(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "down") // idA's main PR
+	before := m.View()
+	require.NotContains(t, before, "RELEASE SET")
+
+	m = key(m, "s")
+	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
+	v := m.View()
+	assert.Contains(t, v, "RELEASE SET · 1 picked")
+	assert.Contains(t, v, "OTHER DRAFTS · 2")
+	rows := m.rows(stateOf(t, m))
+	first := slices.IndexFunc(rows, func(r row) bool { return r.selectable() })
+	require.GreaterOrEqual(t, first, 0)
+	assert.Equal(t, idA, rows[first].adv.ID, "idA tops the screen")
+	assert.Equal(t, 1, rows[first].pos)
+	sel := selectedRow(t, m)
+	assert.Equal(t, idA, sel.adv.ID)
+	assert.Equal(t, 0, sel.pr, "still on the same PR row")
+
+	m = key(m, "s")
+	assert.Empty(t, stateOf(t, m).Set)
+	assert.Equal(t, before, m.View(), "an empty set looks as it did")
+}
+
+func TestMoveInSet(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	setState(t, m, []string{idA, idD}, "")
+	m = load(t, m, f)
+	require.Equal(t, idA, selectedRow(t, m).adv.ID)
+
+	m = key(m, "J")
+	assert.Equal(t, []string{idD, idA}, stateOf(t, m).Set)
+	assert.Equal(t, idA, selectedRow(t, m).adv.ID, "the cursor follows idA")
+	m = key(m, "K")
+	assert.Equal(t, []string{idA, idD}, stateOf(t, m).Set)
+
+	m.selID, m.selPR = idG, -1
+	m = key(m, "J")
+	assert.Equal(t, []string{idA, idD}, stateOf(t, m).Set)
+	assert.Contains(t, m.View(), idG+" is not in the release set")
+}
+
+func TestSortCycles(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "S")
+	assert.Equal(t, "pr-age", stateOf(t, m).Sort)
+	m = key(m, "S")
+	assert.Equal(t, "contributor", stateOf(t, m).Sort)
+
+	again := load(t, New(m.deps), f)
+	headings := func(m Model) []string {
+		var out []string
+		for _, r := range m.rows(stateOf(t, m)) {
+			if r.kind == rowHeading {
+				out = append(out, r.text)
+			}
+		}
+		return out
+	}
+	// GHSA-dddd's only PR has no author, so it groups with GHSA-gggg.
+	assert.Equal(t, []string{"mallory-fixer", "no PRs yet"}, headings(again), "a new Model reads the sort back")
+
+	setState(t, m, []string{idA}, "contributor")
+	assert.Equal(t, []string{"RELEASE SET · 1 picked · rehearsal not run", "OTHER DRAFTS · 2", "no PRs yet"}, headings(m))
+	setState(t, m, []string{idD}, "contributor")
+	assert.Contains(t, headings(m), "no PRs yet  (1 in set)")
+	setState(t, m, nil, "contributor")
+
+	m = key(m, "S")
+	assert.Empty(t, stateOf(t, m).Sort)
+	assert.Empty(t, headings(m))
+}
+
+func TestCursorSkipsHeaders(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	setState(t, m, []string{idD}, "contributor")
+	m = load(t, m, f)
+	rows := m.rows(stateOf(t, m))
+	want := make([]row, 0, len(rows))
+	got := make([]row, 0, len(rows))
+	for _, r := range rows {
+		if r.selectable() {
+			want = append(want, r)
+		}
+	}
+	require.Less(t, len(want), len(rows), "there are header rows to skip")
+
+	m = key(m, "k") // already at the top
+	for range rows {
+		got = append(got, selectedRow(t, m))
+		m = key(m, "j")
+	}
+	assert.Equal(t, want, got[:len(want)], "j visits every advisory and PR row, and nothing else")
+	for _, r := range got[len(want):] {
+		assert.Equal(t, want[len(want)-1], r, "j stops at the bottom")
+	}
+	for range rows {
+		m = key(m, "k")
+		assert.True(t, selectedRow(t, m).selectable())
+	}
+	assert.Equal(t, want[0], selectedRow(t, m), "k stops at the top")
+}
+
+// Review Focus #3: a failed fetch never shrinks the set.
+func TestPruneOnlyOnGoodFetch(t *testing.T) {
+	snap := snapshot()
+	snap.Advisories = slices.DeleteFunc(snap.Advisories, func(a model.Advisory) bool { return a.ID == idD })
+	f := &fakes{snap: snap, inFlight: 3}
+	m := newModel(t, f)
+	setState(t, m, []string{idA, idD}, "")
+
+	bad := snap
+	bad.Err = errors.New("API rate limit exceeded")
+	next, _ := m.Update(snapMsg{snap: bad, countedAt: now()})
+	m = asModel(t, next)
+	assert.Equal(t, []string{idA, idD}, stateOf(t, m).Set)
+
+	m = load(t, m, f)
+	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
+	assert.Contains(t, m.View(), "GHSA-dddd-eeee-ffff left the release set: no longer a draft")
 }

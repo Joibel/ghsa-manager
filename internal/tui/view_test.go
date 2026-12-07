@@ -8,6 +8,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Joibel/ghsa-manager/internal/model"
+	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
 func TestView_LayoutA(t *testing.T) {
@@ -52,7 +56,7 @@ func TestView_AdvisoryTitles(t *testing.T) {
 func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	rows := m.rows()
+	rows := m.rows(m.loadState())
 	full := strings.Count(m.View(), "\n") + 1
 	height := full - 2 // two rows don't fit
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 200, Height: height})
@@ -89,4 +93,58 @@ func TestScroll(t *testing.T) {
 	assert.Equal(t, st.dim.Render(" ↑ 6 more")+"|6|7|8|9", sc(9, 9, 5), "the bottom")
 	assert.Equal(t, st.dim.Render(" ↑ 4 more")+"|4|5|6|"+st.dim.Render(" ↓ 3 more"), sc(4, 6, 5), "a block that just fits")
 	assert.Equal(t, "4|5", sc(4, 8, 2), "too short for markers; a block too tall starts at its top")
+}
+
+// Review Focus #4: with an empty set the screen is what it was before the
+// release set existed. These lines were captured from the commit before it;
+// only the help line has changed since, to name the set's keys.
+func TestEmptySetLooksLikeToday(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	lines := strings.Split(m.View(), "\n")
+	want := []string{
+		" Q  GHSA                 STATE          REL  BRANCH       PR   AUTHOR          CI                             REVIEWS",
+		" ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  fork ✓  Workflow archive lookup crosses namespaces",
+		"                                             main         #1   mallory-fixer   ✗ red 1h ago                   ",
+		"                                             release-4.1  #2                   ✓ green 2h ago                 alice approved (stale)",
+		"                                             release-4.0  #3                   never                          ",
+		" ·  GHSA-dddd-eeee-ffff  needs CI       0/6  fork ✓",
+		"                                             main         #1                   ✗ red 1h ago                   ",
+		" ·  GHSA-gggg-hhhh-iiii  no fork        0/6    very long title very long title very long title very long t…",
+		"",
+		" running 3/3 · queued 0 · fetched 14:00",
+	}
+	require.Len(t, lines, len(want)+1)
+	assert.Equal(t, want, lines[:len(want)])
+	assert.Equal(t, " "+help, lines[len(want)])
+	assert.NotContains(t, m.View(), "RELEASE SET")
+	assert.NotContains(t, m.View(), "OTHER DRAFTS")
+}
+
+// The set's rows carry their position and MERGE cell, as status prints them.
+func TestView_SetRows(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Set = []string{idD, idA}
+		s.Rehearsal = &model.Rehearsal{At: now(), Order: []string{idD, idA}, Results: map[string]string{idD: "clean", idA: "collides with 1"}}
+		return nil
+	}))
+	m = load(t, m, f)
+	lines := strings.Split(m.View(), "\n")
+	want := []string{
+		" RELEASE SET · 2 picked · rehearsal 14:00 (out of date)",
+		" #  Q  GHSA                 STATE          REL  MERGE                       BRANCH       PR   AUTHOR          CI                             REVIEWS",
+		" 1  ·  GHSA-dddd-eeee-ffff  needs CI       0/6  clean                       fork ✓",
+		"                                                                            main         #1                   ✗ red 1h ago                   ",
+		" 2  ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  collides with 1             fork ✓  Workflow archive lookup crosses namespaces",
+		"                                                                            main         #1   mallory-fixer   ✗ red 1h ago                   ",
+		"                                                                            release-4.1  #2                   ✓ green 2h ago                 alice approved (stale)",
+		"                                                                            release-4.0  #3                   never                          ",
+		" OTHER DRAFTS · 1",
+		" Q  GHSA                 STATE          REL  BRANCH       PR   AUTHOR          CI                             REVIEWS",
+		" ·  GHSA-gggg-hhhh-iiii  no fork        0/6    very long title very long title very long title very long t…",
+	}
+	require.Greater(t, len(lines), len(want))
+	assert.Equal(t, want, lines[:len(want)])
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/mirror"
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/queue"
+	"github.com/Joibel/ghsa-manager/internal/releaseset"
+	"github.com/Joibel/ghsa-manager/internal/render"
 	"github.com/Joibel/ghsa-manager/internal/runner"
 	"github.com/Joibel/ghsa-manager/internal/source"
 	"github.com/Joibel/ghsa-manager/internal/state"
@@ -107,11 +109,30 @@ type (
 	tickMsg time.Time
 )
 
-// row is one screen line: an advisory, or one of its fix PRs (pr >= 0).
+// rowKind is what a screen line is. Only advisory and PR rows can be selected.
+type rowKind int
+
+const (
+	rowAdvisory rowKind = iota
+	rowPR
+	// rowHeading is a section or contributor group heading: text.
+	rowHeading
+	// rowColumns is a column heading line: text.
+	rowColumns
+)
+
+// row is one screen line: an advisory, one of its fix PRs (pr >= 0), or a
+// heading line.
 type row struct {
-	adv model.Advisory
-	pr  int
+	text string
+	adv  model.Advisory
+	pr   int
+	// pos is the advisory's 1-based place in the release set; 0 outside it.
+	pos  int
+	kind rowKind
 }
+
+func (r row) selectable() bool { return r.kind == rowAdvisory || r.kind == rowPR }
 
 // New returns the screen.
 func New(d Deps) Model {
@@ -161,14 +182,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.err = ""
 		m.snap, m.mirrorInFlight, m.countedAt = msg.snap, msg.inFlight, msg.countedAt
-		if rows := m.rows(); m.selID == "" && len(rows) > 0 {
-			m.selID, m.selPR = rows[0].adv.ID, rows[0].pr
-		}
 		if _, ok := m.advisory(m.listID); m.listID != "" && !ok {
 			m.note(m.listID + " is no longer a draft")
 			m.listID, m.confirmCVE = "", false
 		}
-		return m.afterRefresh()
+		next, cmd := m.afterRefresh()
+		if sel, ok := next.selected(); next.selID == "" && ok {
+			next.selID, next.selPR = sel.adv.ID, sel.pr
+		}
+		return next, cmd
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
@@ -206,15 +228,20 @@ func (m Model) loadState() *state.State {
 	return s
 }
 
-// afterRefresh runs on every fresh snapshot: it drops vanished work, reports
-// advisories whose runs are all done, and starts whatever the cap allows. It's
-// the only place starts happen, so they always use a fresh in-flight count.
+// afterRefresh runs on every fresh snapshot: it drops vanished work and set
+// entries, reports advisories whose runs are all done, and starts whatever the
+// cap allows. It's the only place starts happen, so they always use a fresh
+// in-flight count. A snapshot with an error never gets here, so a failed fetch
+// never shrinks the set.
 func (m Model) afterRefresh() (Model, tea.Cmd) {
 	var notes []string
 	var toReport []string
 	now := m.deps.Now()
 	m.updateState(func(s *state.State) error {
 		notes = queue.Reconcile(s, m.snap.Advisories, now)
+		for _, id := range releaseset.Prune(s, m.snap.Advisories) {
+			notes = append(notes, id+" left the release set: no longer a draft")
+		}
 		for _, e := range queue.Finished(s) {
 			switch {
 			case e.GHSA == m.running:
@@ -414,47 +441,110 @@ func (m Model) advisory(id string) (model.Advisory, bool) {
 	return model.Advisory{}, false
 }
 
-func (m Model) rows() []row {
+// rows are the main screen's body lines. With a release set, the set comes
+// first, in order, under its heading, then the other drafts under theirs, and
+// each section has its own column heading line. The other drafts follow s's
+// sort; grouped by contributor, each group has a heading.
+func (m Model) rows(s *state.State) []row {
+	sort := releaseset.Sort(s.Sort)
+	l := releaseset.Arrange(m.snap.Advisories, s.Set, sort)
 	var rows []row
-	for _, a := range m.snap.Advisories { // oldest first; never re-sorted
-		rows = append(rows, row{adv: a, pr: -1})
-		for i := range a.PRs {
-			rows = append(rows, row{adv: a, pr: i})
+	if len(l.Set) > 0 {
+		reh := s.Rehearsal
+		rows = append(rows,
+			row{kind: rowHeading, text: render.SetHeader(len(l.Set), reh, reh.Freshness(s.Set, m.snap.Advisories), reh.UpstreamMoved(m.snap.UpstreamTips))},
+			row{kind: rowColumns, text: render.ColumnHeader(true)})
+		for i, a := range l.Set {
+			rows = appendAdvisory(rows, a, i+1)
+		}
+		n := 0
+		for _, g := range l.Others {
+			n += len(g.Advisories)
+		}
+		rows = append(rows, row{kind: rowHeading, text: render.OthersHeader(n)},
+			row{kind: rowColumns, text: render.ColumnHeader(false)})
+	}
+	for _, g := range l.Others {
+		if sort == releaseset.ByContributor {
+			rows = append(rows, row{kind: rowHeading, text: groupHeading(g)})
+		}
+		for _, a := range g.Advisories {
+			rows = appendAdvisory(rows, a, 0)
 		}
 	}
 	return rows
 }
 
+// appendAdvisory appends a's row and its PR rows; pos is its set position, or 0.
+func appendAdvisory(rows []row, a model.Advisory, pos int) []row {
+	rows = append(rows, row{adv: a, pr: -1, pos: pos})
+	for i := range a.PRs {
+		rows = append(rows, row{adv: a, pr: i, pos: pos, kind: rowPR})
+	}
+	return rows
+}
+
+// groupHeading is a contributor group's heading: the login, or "no PRs yet",
+// and how many of their advisories are already in the set.
+func groupHeading(g releaseset.Group) string {
+	s := g.Contributor
+	if s == "" {
+		s = "no PRs yet"
+	}
+	if g.InSet > 0 {
+		s += fmt.Sprintf("  (%d in set)", g.InSet)
+	}
+	return s
+}
+
 // cursor is the selected row's index, found by advisory and PR so it survives
-// re-sorting.
+// re-sorting. It's never a heading, unless there are only headings.
 func (m Model) cursor(rows []row) int {
 	for i, r := range rows {
-		if r.adv.ID == m.selID && r.pr == m.selPR {
+		if r.selectable() && r.adv.ID == m.selID && r.pr == m.selPR {
 			return i
 		}
 	}
 	for i, r := range rows { // the PR row went away: fall back to its advisory
-		if r.adv.ID == m.selID && r.pr == -1 {
+		if r.kind == rowAdvisory && r.adv.ID == m.selID {
 			return i
 		}
 	}
-	return 0
+	return max(0, slices.IndexFunc(rows, row.selectable))
 }
 
 func (m Model) selected() (row, bool) {
-	rows := m.rows()
+	rows := m.rows(m.loadState())
 	if len(rows) == 0 {
 		return row{}, false
 	}
-	return rows[m.cursor(rows)], true
+	r := rows[m.cursor(rows)]
+	return r, r.selectable()
 }
 
-// moveCursor selects the row delta rows away.
+// moveCursor selects the advisory or PR row delta such rows away, stepping
+// over headings and stopping at either end.
 func (m *Model) moveCursor(delta int) {
-	rows := m.rows()
+	rows := m.rows(m.loadState())
 	if len(rows) == 0 {
 		return
 	}
-	i := max(0, min(len(rows)-1, m.cursor(rows)+delta))
-	m.selID, m.selPR = rows[i].adv.ID, rows[i].pr
+	step := 1
+	if delta < 0 {
+		step, delta = -1, -delta
+	}
+	i := m.cursor(rows)
+	for ; delta > 0; delta-- {
+		j := i + step
+		for j >= 0 && j < len(rows) && !rows[j].selectable() {
+			j += step
+		}
+		if j < 0 || j >= len(rows) {
+			break
+		}
+		i = j
+	}
+	if rows[i].selectable() {
+		m.selID, m.selPR = rows[i].adv.ID, rows[i].pr
+	}
 }

@@ -9,10 +9,11 @@ import (
 
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/queue"
+	"github.com/Joibel/ghsa-manager/internal/releaseset"
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · enter open advisory · p open PR · f make fork · r refresh · q quit"
+const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · enter open advisory · p open PR · f make fork · r refresh · q quit"
 
 func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch {
@@ -32,6 +33,11 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.moveCursor(1)
 	case "r":
 		return m, m.fetch()
+	case "S":
+		m.updateState(func(s *state.State) error {
+			s.Sort = string(releaseset.NextSort(releaseset.Sort(s.Sort)))
+			return nil
+		})
 	default:
 		if sel, ok := m.selected(); ok {
 			return m.action(msg.String(), sel)
@@ -70,8 +76,27 @@ func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 		m.listID, m.listCursor = sel.adv.ID, 0
 	case "a":
 		return m, m.openSession(sel.adv)
+	case "s", "J", "K":
+		m.setKey(k, sel.adv.ID)
 	}
 	return m, nil
+}
+
+// setKey adds the advisory to the release set or removes it (s), or moves it
+// down (J) or up (K) one place in the set.
+func (m *Model) setKey(k, id string) {
+	if k == "s" {
+		m.updateState(func(s *state.State) error { releaseset.Toggle(s, id); return nil })
+		return
+	}
+	delta := 1
+	if k == "K" {
+		delta = -1
+	}
+	var moved bool
+	if m.updateState(func(s *state.State) error { moved = releaseset.Move(s, id, delta); return nil }) && !moved {
+		m.note(id + " is not in the release set")
+	}
 }
 
 // openSession opens a's Claude session, off the Bubble Tea loop: the tmux

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/releaseset"
@@ -11,7 +12,8 @@ import (
 )
 
 // The release set's rows are today's advisory row with the set position before
-// it and the MERGE cell after REL. The TUI reuses these.
+// it and the MERGE cell after REL. The TUI lays its rows out through
+// ColumnHeader, AdvisoryLine and PRLine.
 const (
 	advisoryRow = " %-2s %-20s %-14s %-4s %s"
 	// MergeWidth fits the longest result word, "conflicts with release-4.10".
@@ -76,22 +78,22 @@ func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]m
 	var b strings.Builder
 	layout := releaseset.Arrange(snap.Advisories, set, releaseset.ByAdvisory)
 	if len(layout.Set) == 0 {
-		writeHeader(&b, false)
+		fmt.Fprintln(&b, ColumnHeader(false))
 		for _, a := range snap.Advisories {
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
 	} else {
 		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(set, snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips)))
-		writeHeader(&b, true)
+		fmt.Fprintln(&b, ColumnHeader(true))
 		for i, a := range layout.Set {
-			writeAdvisory(&b, snap, a, queue, lists[a.ID], &setCells{pos: i + 1, merge: MergeText(reh, a.ID)})
+			writeAdvisory(&b, snap, a, queue, lists[a.ID], &SetCells{Pos: i + 1, Merge: MergeText(reh, a.ID)})
 		}
 		var others []model.Advisory
 		for _, g := range layout.Others {
 			others = append(others, g.Advisories...)
 		}
 		fmt.Fprintln(&b, OthersHeader(len(others)))
-		writeHeader(&b, false)
+		fmt.Fprintln(&b, ColumnHeader(false))
 		for _, a := range others {
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
@@ -105,43 +107,55 @@ func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]m
 	return nil
 }
 
-// setCells are the extra cells of a release set row.
-type setCells struct {
-	merge string
-	pos   int
+// SetCells are the extra cells of a release set row: its 1-based position
+// and its MERGE cell.
+type SetCells struct {
+	Merge string
+	Pos   int
 }
 
-func writeHeader(b *strings.Builder, inSet bool) {
+// ColumnHeader is the column heading line, with the set's extra columns when
+// inSet.
+func ColumnHeader(inSet bool) string {
 	if inSet {
-		fmt.Fprintf(b, setRow+"%-12s %-4s %-15s %-30s %s\n", "#", "Q", "GHSA", "STATE", "REL", MergeWidth, "MERGE", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
-		return
+		return fmt.Sprintf(setRow+"%-12s %-4s %-15s %-30s %s", "#", "Q", "GHSA", "STATE", "REL", MergeWidth, "MERGE", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
 	}
-	fmt.Fprintf(b, advisoryRow+"%-12s %-4s %-15s %-30s %s\n", "Q", "GHSA", "STATE", "REL", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
+	return fmt.Sprintf(advisoryRow+"%-12s %-4s %-15s %-30s %s", "Q", "GHSA", "STATE", "REL", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
+}
+
+// AdvisoryLine lays out an advisory row up to and including its fork cell,
+// with the set's cells when set isn't nil. The TUI passes status and rel
+// already padded and coloured.
+func AdvisoryLine(q, id, status, rel, fork string, set *SetCells) string {
+	if set != nil {
+		return fmt.Sprintf(setRow, fmt.Sprint(set.Pos), q, id, status, rel, MergeWidth, set.Merge, fork)
+	}
+	return fmt.Sprintf(advisoryRow, q, id, status, rel, fork)
+}
+
+// PRLine is a fix PR's row, indented to sit under its advisory's fork cell.
+func PRLine(p model.FixPR, now time.Time, inSet bool) string {
+	indent := prIndent
+	if inSet {
+		indent += setExtra
+	}
+	return strings.Repeat(" ", indent) + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, now), ReviewsText(p))
 }
 
 // writeAdvisory writes an advisory's row and its PR rows. set is nil for a
 // draft outside the release set.
-func writeAdvisory(b *strings.Builder, snap source.Snapshot, a model.Advisory, queue []string, cl model.Checklist, set *setCells) {
+func writeAdvisory(b *strings.Builder, snap source.Snapshot, a model.Advisory, queue []string, cl model.Checklist, set *SetCells) {
 	q := QueueLabel(a.ID, queue)
 	fork := ForkText(a)
 	if q != "·" && len(a.PRs) > 1 && a.MainNotGreen() {
 		fork += "  ⚠ main not green"
 	}
-	var line string
-	indent := prIndent
-	if set != nil {
-		line = fmt.Sprintf(setRow, fmt.Sprint(set.pos), q, a.ID, StatusText(a, cl), CountText(cl), MergeWidth, set.merge, fork)
-		indent += setExtra
-	} else {
-		line = fmt.Sprintf(advisoryRow, q, a.ID, StatusText(a, cl), CountText(cl), fork)
-	}
-	line = strings.TrimRight(line, " ")
+	line := strings.TrimRight(AdvisoryLine(q, a.ID, StatusText(a, cl), CountText(cl), fork, set), " ")
 	if a.Summary != "" {
 		line += "  " + Truncate(a.Summary, DefaultTitleWidth)
 	}
 	b.WriteString(line + "\n")
 	for _, p := range a.PRs {
-		row := strings.Repeat(" ", indent) + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, snap.FetchedAt), ReviewsText(p))
-		b.WriteString(strings.TrimRight(row, " ") + "\n")
+		b.WriteString(strings.TrimRight(PRLine(p, snap.FetchedAt, set != nil), " ") + "\n")
 	}
 }

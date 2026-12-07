@@ -14,12 +14,13 @@ import (
 )
 
 type styles struct {
-	header, selected, dim, warn, bad, good lipgloss.Style
+	header, heading, selected, dim, warn, bad, good lipgloss.Style
 }
 
 func newStyles() styles {
 	return styles{
 		header:   lipgloss.NewStyle().Faint(true),
+		heading:  lipgloss.NewStyle().Bold(true),
 		selected: lipgloss.NewStyle().Reverse(true),
 		dim:      lipgloss.NewStyle().Faint(true),
 		warn:     lipgloss.NewStyle().Foreground(lipgloss.Color("3")),
@@ -55,19 +56,22 @@ func (m Model) View() string {
 		head, body, first, last := m.checklistView(st, a, lists[a.ID], s.Checks[a.ID])
 		return m.frame(st, []string{head, ""}, body, first, last, m.footer(s))
 	}
-	head := st.header.Render(fmt.Sprintf(" %-2s %-20s %-14s %-4s %-12s %-4s %-15s %-30s %s",
-		"Q", "GHSA", "STATE", "REL", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS"))
-	rows := m.rows()
+	rows := m.rows(s)
+	// The column heading stays put, unless the set's sections bring their own.
+	var head []string
+	if !slices.ContainsFunc(rows, func(r row) bool { return r.kind == rowColumns }) {
+		head = []string{st.header.Render(render.ColumnHeader(false))}
+	}
 	cursor := m.cursor(rows)
 	body := make([]string, 0, len(rows))
 	for i, r := range rows {
 		line := m.rowText(st, r, s, queueIDs, lists[r.adv.ID])
-		if i == cursor {
+		if i == cursor && r.selectable() {
 			line = st.selected.Render(line)
 		}
 		body = append(body, line)
 	}
-	return m.frame(st, []string{head}, body, cursor, cursor, m.footer(s))
+	return m.frame(st, head, body, cursor, cursor, m.footer(s))
 }
 
 // frame joins a screen's fixed head lines, its body and its footer. When they
@@ -122,25 +126,34 @@ func window(n, first, last, height int) int {
 }
 
 func (m Model) rowText(st styles, r row, s *state.State, queueIDs []string, cl model.Checklist) string {
-	if r.pr < 0 {
-		a := r.adv
-		fork := render.ForkText(a)
-		if a.MainNotGreen() && cherryPicksBusy(a, s) {
-			fork += "  " + st.warn.Render("⚠ main not green")
-		}
-		relStyle := st.warn
-		if cl.Complete() {
-			relStyle = st.good
-		}
-		line := fmt.Sprintf(" %-2s %-20s %s %s %s", render.QueueLabel(a.ID, queueIDs), a.ID,
-			statusStyle(st, a.StatusWith(cl)).Render(fmt.Sprintf("%-14s", render.StatusText(a, cl))),
-			relStyle.Render(fmt.Sprintf("%-4s", render.CountText(cl))), fork)
-		return line + m.title(a, lipgloss.Width(line))
+	switch r.kind {
+	case rowHeading:
+		return st.heading.Render(" " + r.text)
+	case rowColumns:
+		return st.header.Render(r.text)
+	case rowPR:
+		p := r.adv.PRs[r.pr]
+		p.StartError = s.Failures[r.adv.ID][p.Number]
+		return render.PRLine(p, m.deps.Now(), r.pos > 0)
+	case rowAdvisory:
 	}
-	p := r.adv.PRs[r.pr]
-	p.StartError = s.Failures[r.adv.ID][p.Number]
-	return fmt.Sprintf("%45s%-12s #%-3d %-15s %-30s %s", "", p.Base, p.Number, render.Truncate(p.Author, 15),
-		render.CIText(p, m.deps.Now()), render.ReviewsText(p))
+	a := r.adv
+	fork := render.ForkText(a)
+	if a.MainNotGreen() && cherryPicksBusy(a, s) {
+		fork += "  " + st.warn.Render("⚠ main not green")
+	}
+	relStyle := st.warn
+	if cl.Complete() {
+		relStyle = st.good
+	}
+	var set *render.SetCells
+	if r.pos > 0 {
+		set = &render.SetCells{Pos: r.pos, Merge: render.MergeText(s.Rehearsal, a.ID)}
+	}
+	line := render.AdvisoryLine(render.QueueLabel(a.ID, queueIDs), a.ID,
+		statusStyle(st, a.StatusWith(cl)).Render(fmt.Sprintf("%-14s", render.StatusText(a, cl))),
+		relStyle.Render(fmt.Sprintf("%-4s", render.CountText(cl))), fork, set)
+	return line + m.title(a, lipgloss.Width(line))
 }
 
 // title is the advisory's title, after two spaces, trimmed to the terminal
