@@ -61,7 +61,8 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	rows := m.rows(m.loadState())
 	full := strings.Count(m.View(), "\n") + 1
 	height := full - 2 // two rows don't fit
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 200, Height: height})
+	// Wide enough for the help to stay on one line.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: lipgloss.Width(" " + help), Height: height})
 	m = asModel(t, next)
 
 	v := m.View()
@@ -81,6 +82,36 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	assert.NotContains(t, v, rows[0].adv.ID, "the top rows have scrolled off")
 	assert.Contains(t, v, "↑ 3 more")
 	assert.NotContains(t, v, "↓")
+}
+
+func TestView_HelpWrapsToTheTerminal(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	full := strings.Count(m.View(), "\n") + 1
+	height := full - 2
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: height})
+	m = asModel(t, next)
+
+	v := m.View()
+	assert.Equal(t, height, strings.Count(v, "\n")+1, "the wrapped help counts towards the terminal's height")
+	foot := strings.Split(m.footer(m.loadState()), "\n")
+	require.Greater(t, len(foot), 2, "the help takes more than one line")
+	for _, line := range foot {
+		assert.LessOrEqual(t, lipgloss.Width(line), 100, line)
+	}
+	assert.True(t, strings.HasSuffix(v, foot[len(foot)-1]), "the footer ends the screen")
+	for _, k := range strings.Split(help, " · ") {
+		assert.True(t, slices.ContainsFunc(foot, func(l string) bool { return strings.Contains(l, k) }), "%q is on one footer line", k)
+		assert.Contains(t, v, k)
+	}
+}
+
+func TestWrapHelp(t *testing.T) {
+	assert.Equal(t, []string{" a b · c d · e"}, wrapHelp("a b · c d · e", 0), "unknown width: one line")
+	assert.Equal(t, []string{" a b · c d · e"}, wrapHelp("a b · c d · e", 14))
+	assert.Equal(t, []string{" a b · c d", " e"}, wrapHelp("a b · c d · e", 13))
+	assert.Equal(t, []string{" a b", " c d", " e"}, wrapHelp("a b · c d · e", 5))
+	assert.Equal(t, []string{" a b", " c d", " e"}, wrapHelp("a b · c d · e", 2), "a key too wide for the line still shows")
 }
 
 func TestScroll(t *testing.T) {

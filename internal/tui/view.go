@@ -244,9 +244,32 @@ func (m Model) footer(s *state.State) string {
 			lines = append(lines, " request a CVE for "+m.listID+"? y/n")
 		}
 	case m.listID != "":
-		lines = append(lines, " "+checklistHelp)
+		lines = append(lines, wrapHelp(checklistHelp, m.width)...)
 	default:
-		lines = append(lines, " "+help)
+		lines = append(lines, wrapHelp(help, m.width)...)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// wrapHelp lays a help text out as footer lines no wider than width, breaking
+// it only between keys, at its " · " separators. An unknown width (0) keeps it
+// on one line; a key wider than the line gets a line of its own.
+func wrapHelp(text string, width int) []string {
+	if width <= 0 {
+		return []string{" " + text}
+	}
+	var lines []string
+	line := ""
+	for _, k := range strings.Split(text, " · ") {
+		switch {
+		case line == "":
+			line = " " + k
+		case lipgloss.Width(line+" · "+k) <= width:
+			line += " · " + k
+		default:
+			lines = append(lines, line)
+			line = " " + k
+		}
+	}
+	return append(lines, line)
 }
