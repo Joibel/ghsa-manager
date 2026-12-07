@@ -218,6 +218,12 @@ func TestGitArgs(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "t2")
 	t.Setenv("GIT_ASKPASS", "/usr/bin/ksshaskpass")
 	t.Setenv("SSH_ASKPASS", "/usr/bin/ksshaskpass")
+	// Nor anything that writes traffic out or stops checking GitHub's certificate.
+	tracing := []string{"GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_REDACT", "GIT_TRACE_PACKET",
+		"GIT_TRACE2_EVENT", "GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY"}
+	for _, name := range tracing {
+		t.Setenv(name, "1")
+	}
 	r := &Repo{Dir: "/r.git"}
 	cmd := r.git(t.Context(), "fetch", "x")
 
@@ -237,7 +243,7 @@ func TestGitArgs(t *testing.T) {
 	assert.Equal(t, []string{"1"}, envValues(cmd.Env, "GIT_CONFIG_NOSYSTEM"))
 	assert.Equal(t, []string{"/dev/null"}, envValues(cmd.Env, "GIT_CONFIG_GLOBAL"))
 	assert.Equal(t, []string{""}, envValues(cmd.Env, "GIT_ASKPASS"))
-	for _, name := range []string{"GIT_DIR", "GIT_CONFIG_PARAMETERS", "GH_TOKEN", "GITHUB_TOKEN", "SSH_ASKPASS"} {
+	for _, name := range append([]string{"GIT_DIR", "GIT_CONFIG_PARAMETERS", "GH_TOKEN", "GITHUB_TOKEN", "SSH_ASKPASS"}, tracing...) {
 		assert.Empty(t, envValues(cmd.Env, name), name)
 	}
 }

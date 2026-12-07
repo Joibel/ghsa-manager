@@ -190,9 +190,10 @@ func runGit(cmd *exec.Cmd) (string, error) {
 }
 
 // gitEnv is the environment with nothing in it that could point git at another
-// repository, inject config, or hand gh a token other than its stored login;
-// the user's global and system git config are replaced by none. extra is added
-// last.
+// repository, inject config, hand gh a token other than its stored login, write
+// git's traffic out (with its credentials) or skip checking GitHub's
+// certificate; the user's global and system git config are replaced by none.
+// extra is added last.
 func gitEnv(extra ...string) []string {
 	env := os.Environ()
 	out := make([]string, 0, len(env)+2+len(extra))
@@ -211,8 +212,9 @@ func dropEnv(name string) bool {
 	switch name {
 	case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-		"GIT_ASKPASS", "SSH_ASKPASS", "GH_TOKEN", "GITHUB_TOKEN":
+		"GIT_ASKPASS", "SSH_ASKPASS", "GH_TOKEN", "GITHUB_TOKEN",
+		"GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY":
 		return true
 	}
-	return strings.HasPrefix(name, "GIT_CONFIG")
+	return strings.HasPrefix(name, "GIT_CONFIG") || strings.HasPrefix(name, "GIT_TRACE")
 }
