@@ -464,10 +464,8 @@ func (m Model) rehearseSet() (Model, tea.Cmd) {
 		m.note("already rehearsing")
 		return m, nil
 	}
-	s := m.loadState()
-	set := releaseset.Arrange(m.snap.Advisories, s.Set, releaseset.Sort(s.Sort)).Set
+	set := m.releaseSet()
 	if len(set) == 0 {
-		m.note("the release set is empty")
 		return m, nil
 	}
 	m.rehearsing = true

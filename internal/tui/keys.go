@@ -129,10 +129,8 @@ func (m Model) openSession(a model.Advisory) tea.Cmd {
 // loop, given the set's advisories in order. With an empty set, it notes so
 // and opens nothing.
 func (m Model) openReleaseSession() (Model, tea.Cmd) {
-	s := m.loadState()
-	set := releaseset.Arrange(m.snap.Advisories, s.Set, releaseset.Sort(s.Sort)).Set
+	set := m.releaseSet()
 	if len(set) == 0 {
-		m.note("the release set is empty")
 		return m, nil
 	}
 	openRelease := m.deps.OpenReleaseSession
@@ -145,6 +143,21 @@ func (m Model) openReleaseSession() (Model, tea.Cmd) {
 		}
 		return noteMsg(note)
 	}
+}
+
+// releaseSet is the release set's advisories in order, as the last snapshot
+// has them. When there are none, it notes why: no snapshot yet, or an empty set.
+func (m *Model) releaseSet() []model.Advisory {
+	if m.snap.FetchedAt.IsZero() {
+		m.note("no snapshot yet; wait for the first fetch")
+		return nil
+	}
+	s := m.loadState()
+	set := releaseset.Arrange(m.snap.Advisories, s.Set, releaseset.Sort(s.Sort)).Set
+	if len(set) == 0 {
+		m.note("the release set is empty")
+	}
+	return set
 }
 
 func (m Model) mark(sel row) (Model, tea.Cmd) {

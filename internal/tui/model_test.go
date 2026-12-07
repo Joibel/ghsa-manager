@@ -696,13 +696,21 @@ func runRehearsal(t *testing.T, m Model) Model {
 
 func TestRehearseKey(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
-	m := load(t, newModel(t, f), f)
+	m := newModel(t, f)
+	setState(t, m, []string{idD, idA}, "")
+	m, cmd := pressM(t, m)
+	assert.Nil(t, cmd, "before the first snapshot, the set has no advisories")
+	assert.Contains(t, m.View(), "no snapshot yet; wait for the first fetch")
+	assert.NotContains(t, m.View(), "the release set is empty")
+
+	m = load(t, m, f)
+	setState(t, m, nil, "")
 	m = key(m, "M")
 	assert.Contains(t, m.View(), "the release set is empty")
 	assert.Empty(t, f.rehearsals)
 
 	setState(t, m, []string{idD, idA}, "")
-	m, cmd := pressM(t, m)
+	m, cmd = pressM(t, m)
 	require.NotNil(t, cmd)
 	assert.Contains(t, m.View(), "rehearsing…")
 	m, again := pressM(t, m)
@@ -723,7 +731,8 @@ func TestReleaseSessionKey(t *testing.T) {
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
 	m = asModel(t, next)
 	assert.Nil(t, cmd, "before the first snapshot, the set has no advisories")
-	assert.Contains(t, m.View(), "the release set is empty")
+	assert.Contains(t, m.View(), "no snapshot yet; wait for the first fetch")
+	assert.NotContains(t, m.View(), "the release set is empty")
 
 	m = load(t, m, f)
 	setState(t, m, nil, "")
