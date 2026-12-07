@@ -80,10 +80,19 @@ func TestPlainChecklist(t *testing.T) {
 
 func TestSetHeader(t *testing.T) {
 	r := &model.Rehearsal{At: time.Date(2026, 12, 4, 11, 42, 0, 0, time.UTC)}
-	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (current)", SetHeader(3, r, model.Current, false))
-	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (out of date)", SetHeader(3, r, model.OutOfDate, false))
-	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal not run", SetHeader(3, nil, model.NotRun, false))
-	assert.Equal(t, "RELEASE SET · 2 picked · rehearsal 11:42 (current) · upstream moved", SetHeader(2, r, model.Current, true))
+	today := time.Date(2026, 12, 4, 23, 0, 0, 0, time.UTC)
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (current)", SetHeader(3, r, model.Current, false, today))
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (out of date)", SetHeader(3, r, model.OutOfDate, false, today))
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal not run", SetHeader(3, nil, model.NotRun, false, today))
+	assert.Equal(t, "RELEASE SET · 2 picked · rehearsal 11:42 (current) · upstream moved", SetHeader(2, r, model.Current, true, today))
+	// A run from another day says which.
+	later := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 4 Dec 11:42 (current)", SetHeader(3, r, model.Current, false, later))
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 4 Dec 11:42 (out of date)", SetHeader(3, r, model.OutOfDate, false, later))
+	// The day is now's: 23:30 UTC on 4 Dec is 5 Dec in Tokyo.
+	tokyo := time.FixedZone("JST", 9*3600)
+	late := &model.Rehearsal{At: time.Date(2026, 12, 4, 23, 30, 0, 0, time.UTC)}
+	assert.Equal(t, "RELEASE SET · 1 picked · rehearsal 08:30 (current)", SetHeader(1, late, model.Current, false, time.Date(2026, 12, 5, 10, 0, 0, 0, tokyo)))
 	assert.Equal(t, "OTHER DRAFTS · 23", OthersHeader(23))
 }
 
@@ -99,7 +108,7 @@ func TestPlainReleaseSet(t *testing.T) {
 	snap.UpstreamTips = map[string]string{"main": "m2"}
 	set := []string{"GHSA-gggg-hhhh-iiii", "GHSA-aaaa-bbbb-cccc"}
 	reh := &model.Rehearsal{
-		At:    time.Date(2026, 12, 4, 11, 42, 0, 0, time.UTC),
+		At:    time.Date(2026, 11, 26, 11, 42, 0, 0, time.UTC),
 		Order: set,
 		Heads: map[string]string{
 			model.HeadKey("GHSA-aaaa-bbbb-cccc", 1): h1, model.HeadKey("GHSA-aaaa-bbbb-cccc", 2): h1,

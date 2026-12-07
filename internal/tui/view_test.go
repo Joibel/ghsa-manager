@@ -217,6 +217,18 @@ func TestSetHeaderFreshnessSkipsPublished(t *testing.T) {
 	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
 }
 
+func TestSetHeaderOlderRun(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Set = []string{idD}
+		s.Rehearsal = &model.Rehearsal{At: now().Add(-48 * time.Hour), Order: []string{idD}}
+		return nil
+	}))
+	m = load(t, m, f)
+	assert.Contains(t, m.View(), "RELEASE SET · 1 picked · rehearsal 24 Nov 14:00 (out of date)\n")
+}
+
 func TestSetHeaderFreshness(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
 	f.snap.UpstreamTips = map[string]string{"main": "m1", "release-4.1": "r1"}

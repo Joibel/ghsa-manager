@@ -48,21 +48,32 @@ func MergeText(r *model.Rehearsal, ghsa string) string {
 	return "–"
 }
 
-// SetHeader is the release set's heading line.
-func SetHeader(n int, r *model.Rehearsal, f model.Freshness, moved bool) string {
+// SetHeader is the release set's heading line. The rehearsal's time carries
+// its day too when that isn't now's day, in now's zone.
+func SetHeader(n int, r *model.Rehearsal, f model.Freshness, moved bool, now time.Time) string {
 	s := fmt.Sprintf("RELEASE SET · %d picked · rehearsal ", n)
 	switch f {
 	case model.NotRun:
 		s += "not run"
 	case model.Current:
-		s += r.At.Format("15:04") + " (current)"
+		s += runTime(r.At, now) + " (current)"
 	case model.OutOfDate:
-		s += r.At.Format("15:04") + " (out of date)"
+		s += runTime(r.At, now) + " (out of date)"
 	}
 	if moved {
 		s += " · upstream moved"
 	}
 	return s
+}
+
+// runTime is at's clock time, after its day when that isn't now's.
+func runTime(at, now time.Time) string {
+	at = at.In(now.Location())
+	y, m, d := at.Date()
+	if ny, nm, nd := now.Date(); y != ny || m != nm || d != nd {
+		return Day(at) + " " + at.Format("15:04")
+	}
+	return at.Format("15:04")
 }
 
 // OthersHeader is the heading of the drafts not in the set.
@@ -83,7 +94,7 @@ func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]m
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
 	} else {
-		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(layout.SetIDs(), snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips)))
+		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(layout.SetIDs(), snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips), snap.FetchedAt))
 		fmt.Fprintln(&b, ColumnHeader(true))
 		for i, a := range layout.Set {
 			writeAdvisory(&b, snap, a, queue, lists[a.ID], &SetCells{Pos: i + 1, Merge: MergeText(reh, a.ID)})

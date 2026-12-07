@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -198,7 +197,7 @@ func itemDetail(st styles, a model.Advisory, r model.ItemResult, c model.Checks)
 		case a.CVEID != "":
 			return a.CVEID, nil
 		case !c.CVERequested.IsZero():
-			return "requested " + day(c.CVERequested), nil
+			return "requested " + render.Day(c.CVERequested), nil
 		}
 		return "not requested", nil
 	case model.ItemVersions:
@@ -269,14 +268,12 @@ func listDetail(set bool, r model.ItemResult, c model.Checks) string {
 func tickText(r model.ItemResult, c model.Checks) string {
 	switch r.State {
 	case model.ItemDone:
-		return "ticked " + day(c.Ticks[r.Item].At)
+		return "ticked " + render.Day(c.Ticks[r.Item].At)
 	case model.ItemStale:
 		return "ticked (changed since)"
 	case model.ItemWaived:
-		return "waived " + day(c.Waived[string(r.Item)])
+		return "waived " + render.Day(c.Waived[string(r.Item)])
 	case model.ItemOpen:
 	}
 	return "not ticked"
 }
-
-func day(t time.Time) string { return t.Format("2 Jan") }

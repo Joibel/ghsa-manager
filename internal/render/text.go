@@ -113,6 +113,9 @@ func Age(d time.Duration) string {
 	}
 }
 
+// Day is t's date, as "2 Jan".
+func Day(t time.Time) string { return t.Format("2 Jan") }
+
 // ForkText is an advisory's fork cell.
 func ForkText(a model.Advisory) string {
 	if a.Fork == "" {
