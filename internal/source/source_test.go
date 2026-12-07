@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v90/github"
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,8 @@ const (
 	head2    = "2222222222222222222222222222222222222222"
 	mainTip  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	relTip   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	upMain   = "cccccccccccccccccccccccccccccccccccccccc"
+	upRel    = "dddddddddddddddddddddddddddddddddddddddd"
 	mirrorRp = "/repos/example/mirror"
 )
 
@@ -33,6 +36,13 @@ func fakeGitHub(t *testing.T, pullsStatus int, missingReleaseBranch bool) *Sourc
 // fakeGitHubRefs is fakeGitHub with a chosen status for the upstream's
 // matching-refs endpoints.
 func fakeGitHubRefs(t *testing.T, pullsStatus int, missingReleaseBranch bool, refsStatus int) *Source {
+	t.Helper()
+	return fakeGitHubUpstream(t, pullsStatus, missingReleaseBranch, refsStatus, http.StatusOK)
+}
+
+// fakeGitHubUpstream is fakeGitHubRefs with a chosen status for the upstream's
+// release-4.1 branch endpoint.
+func fakeGitHubUpstream(t *testing.T, pullsStatus int, missingReleaseBranch bool, refsStatus, upstreamRelStatus int) *Source {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/example/upstream/security-advisories", func(w http.ResponseWriter, r *http.Request) {
@@ -76,8 +86,8 @@ func fakeGitHubRefs(t *testing.T, pullsStatus int, missingReleaseBranch bool, re
 			return
 		}
 		_, _ = fmt.Fprintf(w, `[
-			{"number":1,"title":"fix: one","html_url":"https://github.com/%[1]s/pull/1","head":{"sha":%[2]q},"base":{"ref":"main"},"user":{"login":"reporter-dev"}},
-			{"number":2,"title":"fix: one (4.1)","html_url":"https://github.com/%[1]s/pull/2","head":{"sha":%[3]q},"base":{"ref":"release-4.1"}}]`,
+			{"number":1,"title":"fix: one","html_url":"https://github.com/%[1]s/pull/1","created_at":"2026-10-02T03:04:05Z","head":{"sha":%[2]q},"base":{"ref":"main"},"user":{"login":"reporter-dev"}},
+			{"number":2,"title":"fix: one (4.1)","html_url":"https://github.com/%[1]s/pull/2","created_at":"2026-10-03T00:00:00Z","head":{"sha":%[3]q},"base":{"ref":"release-4.1"}}]`,
 			fork, head1, head2)
 	})
 	mux.HandleFunc("/repos/"+fork+"/pulls/1/reviews", func(w http.ResponseWriter, _ *http.Request) {
@@ -96,6 +106,16 @@ func fakeGitHubRefs(t *testing.T, pullsStatus int, missingReleaseBranch bool, re
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"name":"release-4.1","commit":{"sha":%q}}`, relTip)
+	})
+	mux.HandleFunc("/repos/example/upstream/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"name":"main","commit":{"sha":%q}}`, upMain)
+	})
+	mux.HandleFunc("/repos/example/upstream/branches/release-4.1", func(w http.ResponseWriter, _ *http.Request) {
+		if upstreamRelStatus != http.StatusOK {
+			w.WriteHeader(upstreamRelStatus)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"name":"release-4.1","commit":{"sha":%q}}`, upRel)
 	})
 	mux.HandleFunc(mirrorRp+"/actions/workflows/ci-build.yaml/runs", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
@@ -183,5 +203,32 @@ func TestFetchReleases(t *testing.T) {
 
 func TestFetchReleases_ErrorFailsSnapshot(t *testing.T) {
 	snap := fakeGitHubRefs(t, http.StatusOK, false, http.StatusInternalServerError).Fetch(t.Context(), nil)
+	require.Error(t, snap.Err)
+}
+
+func TestFetchPRCreatedAt(t *testing.T) {
+	snap := fakeGitHub(t, http.StatusOK, false).Fetch(t.Context(), nil)
+	require.NoError(t, snap.Err)
+	prs := snap.Advisories[1].PRs
+	require.Len(t, prs, 2)
+	assert.True(t, time.Date(2026, 10, 2, 3, 4, 5, 0, time.UTC).Equal(prs[0].CreatedAt))
+	assert.True(t, time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC).Equal(prs[1].CreatedAt))
+}
+
+// The upstream tips are the upstream's own, not the mirror's.
+func TestFetchUpstreamTips(t *testing.T) {
+	snap := fakeGitHub(t, http.StatusOK, false).Fetch(t.Context(), nil)
+	require.NoError(t, snap.Err)
+	assert.Equal(t, map[string]string{"main": upMain, "release-4.1": upRel}, snap.UpstreamTips)
+}
+
+func TestFetchUpstreamTips_MissingBaseIsLeftOut(t *testing.T) {
+	snap := fakeGitHubUpstream(t, http.StatusOK, false, http.StatusOK, http.StatusNotFound).Fetch(t.Context(), nil)
+	require.NoError(t, snap.Err)
+	assert.Equal(t, map[string]string{"main": upMain}, snap.UpstreamTips)
+}
+
+func TestFetchUpstreamTips_ErrorFailsSnapshot(t *testing.T) {
+	snap := fakeGitHubUpstream(t, http.StatusOK, false, http.StatusOK, http.StatusInternalServerError).Fetch(t.Context(), nil)
 	require.Error(t, snap.Err)
 }

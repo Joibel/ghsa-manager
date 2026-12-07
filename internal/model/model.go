@@ -93,7 +93,9 @@ func (c CI) BaseMoved() bool {
 
 // FixPR is an open fix PR in an advisory's temporary private fork.
 type FixPR struct {
-	Reviews []Review
+	// CreatedAt is when the PR was opened.
+	CreatedAt time.Time
+	Reviews   []Review
 	// Author is the login of whoever opened the PR.
 	Author  string
 	Base    string

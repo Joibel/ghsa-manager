@@ -26,9 +26,12 @@ const fetchConcurrency = 6
 // Snapshot is one fetch's result. On error Advisories is empty: callers keep
 // showing their previous snapshot.
 type Snapshot struct {
-	FetchedAt  time.Time
-	Err        error
-	Advisories []model.Advisory
+	// UpstreamTips maps each base branch of any fix PR to the upstream
+	// branch's head SHA. A base missing upstream is left out.
+	UpstreamTips map[string]string
+	FetchedAt    time.Time
+	Err          error
+	Advisories   []model.Advisory
 	// Releases are the upstream's release branches, newest first.
 	Releases []model.ReleaseBranch
 }
@@ -48,19 +51,20 @@ func New(c *github.Client, facts *mirror.Facts, repos gh.Repos) *Source {
 // Fetch reads every draft advisory. recordedBases maps a mirror branch to the
 // base the tool triggered its latest run against.
 func (s *Source) Fetch(ctx context.Context, recordedBases map[string]model.RecordedBase) Snapshot {
-	advs, rels, err := s.fetchAll(ctx, recordedBases)
+	advs, rels, tips, err := s.fetchAll(ctx, recordedBases)
 	if err != nil {
 		return Snapshot{FetchedAt: time.Now(), Err: err}
 	}
-	return Snapshot{FetchedAt: time.Now(), Advisories: advs, Releases: rels}
+	return Snapshot{FetchedAt: time.Now(), Advisories: advs, Releases: rels, UpstreamTips: tips}
 }
 
-func (s *Source) fetchAll(ctx context.Context, recordedBases map[string]model.RecordedBase) ([]model.Advisory, []model.ReleaseBranch, error) {
+func (s *Source) fetchAll(ctx context.Context, recordedBases map[string]model.RecordedBase) ([]model.Advisory, []model.ReleaseBranch, map[string]string, error) {
 	drafts, err := s.drafts(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	bases := &baseCache{s: s, tips: make(map[string]string)}
+	bases := &baseCache{s: s, repo: s.repos.Mirror, tips: make(map[string]string)}
+	upstream := &baseCache{s: s, repo: s.repos.Upstream, tips: make(map[string]string)}
 	advs := make([]model.Advisory, len(drafts))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
@@ -72,13 +76,13 @@ func (s *Source) fetchAll(ctx context.Context, recordedBases map[string]model.Re
 	})
 	for i, d := range drafts {
 		g.Go(func() error {
-			a, err := s.advisory(gctx, d, recordedBases, bases)
+			a, err := s.advisory(gctx, d, recordedBases, bases, upstream)
 			advs[i] = a
 			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, nil, err //nolint:wrapcheck // errors from advisory() and releases() are already wrapped
+		return nil, nil, nil, err //nolint:wrapcheck // errors from advisory() and releases() are already wrapped
 	}
 	// Oldest first, so rows never move as advisories are marked or worked on.
 	sort.Slice(advs, func(i, j int) bool {
@@ -87,7 +91,13 @@ func (s *Source) fetchAll(ctx context.Context, recordedBases map[string]model.Re
 		}
 		return advs[i].ID < advs[j].ID
 	})
-	return advs, rels, nil
+	tips := make(map[string]string)
+	for base, tip := range upstream.tips {
+		if tip != "" {
+			tips[base] = tip
+		}
+	}
+	return advs, rels, tips, nil
 }
 
 func (s *Source) drafts(ctx context.Context) ([]*github.SecurityAdvisory, error) {
@@ -107,7 +117,7 @@ func (s *Source) drafts(ctx context.Context) ([]*github.SecurityAdvisory, error)
 	}
 }
 
-func (s *Source) advisory(ctx context.Context, d *github.SecurityAdvisory, recordedBases map[string]model.RecordedBase, bases *baseCache) (model.Advisory, error) {
+func (s *Source) advisory(ctx context.Context, d *github.SecurityAdvisory, recordedBases map[string]model.RecordedBase, bases, upstream *baseCache) (model.Advisory, error) {
 	a := model.Advisory{
 		ID: model.NormalizeID(d.GetGHSAID()), Summary: d.GetSummary(), URL: d.GetHTMLURL(),
 		CreatedAt: d.GetCreatedAt().Time, Description: d.GetDescription(), CVEID: d.GetCVEID(),
@@ -140,7 +150,7 @@ func (s *Source) advisory(ctx context.Context, d *github.SecurityAdvisory, recor
 		return a, fmt.Errorf("%s: listing fix PRs: %w", a.ID, err)
 	}
 	for _, p := range prs {
-		pr, err := s.fixPR(ctx, a.ID, owner, repo, p, recordedBases, bases)
+		pr, err := s.fixPR(ctx, a.ID, owner, repo, p, recordedBases, bases, upstream)
 		if err != nil {
 			return a, err
 		}
@@ -202,10 +212,11 @@ func (s *Source) releases(ctx context.Context) ([]model.ReleaseBranch, error) {
 	return out, nil
 }
 
-func (s *Source) fixPR(ctx context.Context, id, owner, repo string, p *github.PullRequest, recordedBases map[string]model.RecordedBase, bases *baseCache) (model.FixPR, error) {
+func (s *Source) fixPR(ctx context.Context, id, owner, repo string, p *github.PullRequest, recordedBases map[string]model.RecordedBase, bases, upstream *baseCache) (model.FixPR, error) {
 	pr := model.FixPR{
 		Number: p.GetNumber(), Base: p.GetBase().GetRef(), HeadSHA: p.GetHead().GetSHA(),
 		URL: p.GetHTMLURL(), Title: p.GetTitle(), Author: p.GetUser().GetLogin(),
+		CreatedAt: p.GetCreatedAt().Time,
 	}
 	reviews, _, err := s.c.PullRequests.ListReviews(ctx, owner, repo, pr.Number, &github.ListOptions{PerPage: 100})
 	if err != nil {
@@ -216,6 +227,9 @@ func (s *Source) fixPR(ctx context.Context, id, owner, repo string, p *github.Pu
 	}
 	tip, err := bases.tip(ctx, pr.Base)
 	if err != nil {
+		return pr, err
+	}
+	if _, err = upstream.tip(ctx, pr.Base); err != nil {
 		return pr, err
 	}
 	branch := mirror.BranchName(id, pr.Base, pr.Number)
@@ -242,10 +256,11 @@ func invert(s string) string {
 	return string(b)
 }
 
-// baseCache reads each mirror base branch's tip once per fetch.
+// baseCache reads each of repo's base branch tips once per fetch.
 type baseCache struct {
-	s    *Source
 	tips map[string]string
+	s    *Source
+	repo gh.Repo
 	mu   sync.Mutex
 }
 
@@ -255,12 +270,12 @@ func (b *baseCache) tip(ctx context.Context, base string) (string, error) {
 	if t, ok := b.tips[base]; ok {
 		return t, nil
 	}
-	br, resp, err := b.s.c.Repositories.GetBranch(ctx, b.s.repos.Mirror.Owner, b.s.repos.Mirror.Name, base, 1)
+	br, resp, err := b.s.c.Repositories.GetBranch(ctx, b.repo.Owner, b.repo.Name, base, 1)
 	switch {
 	case resp != nil && resp.StatusCode == http.StatusNotFound:
-		b.tips[base] = "" // ghsa-ci.sh creates it on the first run against this base
+		b.tips[base] = "" // missing: on the mirror, ghsa-ci.sh creates it on the first run against this base
 	case err != nil:
-		return "", fmt.Errorf("reading mirror branch %s: %w", base, err)
+		return "", fmt.Errorf("reading branch %s of %s/%s: %w", base, b.repo.Owner, b.repo.Name, err)
 	default:
 		b.tips[base] = br.GetCommit().GetSHA()
 	}
