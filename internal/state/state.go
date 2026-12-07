@@ -46,9 +46,17 @@ type State struct {
 	// reason. They're kept, for the screen, until the advisory is marked again.
 	Failures map[string]map[int]string `json:"failures"`
 	// Checks maps an advisory to its release checklist record.
-	Checks   map[string]model.Checks `json:"checks"`
-	Queue    []QueueEntry            `json:"queue"`
-	InFlight []Flight                `json:"in_flight"`
+	Checks map[string]model.Checks `json:"checks"`
+	// Rehearsal is the last merge rehearsal.
+	Rehearsal *model.Rehearsal `json:"rehearsal,omitempty"`
+	// Sort is how the screen orders the advisories outside the set; it's the
+	// releaseset package's Sort, kept a string here to avoid an import cycle.
+	Sort     string       `json:"sort,omitempty"`
+	Queue    []QueueEntry `json:"queue"`
+	InFlight []Flight     `json:"in_flight"`
+	// Set is the release set: the advisories planned for the next release, in
+	// merge order.
+	Set []string `json:"set,omitempty"`
 }
 
 // Empty returns a state with nothing queued.

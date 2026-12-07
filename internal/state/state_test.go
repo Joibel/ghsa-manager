@@ -109,3 +109,33 @@ func TestLoadOldStateHasChecks(t *testing.T) {
 	assert.True(t, at.Equal(tick.At))
 	assert.Equal(t, model.ValueHash(model.Advisory{CVSSVector: "CVSS:3.1/AV:N"}, model.ItemCVSS), tick.Hash)
 }
+
+func TestLoadOldStateHasNoSet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"comment_ids":{},"queue":[]}`), 0o600))
+	s, err := Load(path)
+	require.NoError(t, err)
+	assert.Nil(t, s.Set)
+	assert.Empty(t, s.Sort)
+	assert.Nil(t, s.Rehearsal)
+
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	want := &model.Rehearsal{
+		At:      at,
+		Order:   []string{"GHSA-aaaa-bbbb-cccc"},
+		Heads:   map[string]string{model.HeadKey("GHSA-aaaa-bbbb-cccc", 12): "abc"},
+		Bases:   map[string]string{"main": "def"},
+		Results: map[string]string{"GHSA-aaaa-bbbb-cccc": "clean"},
+	}
+	require.NoError(t, Update(path, func(s *State) error {
+		s.Set = []string{"GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"}
+		s.Sort = "pr-age"
+		s.Rehearsal = want
+		return nil
+	}))
+	s, err = Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"}, s.Set)
+	assert.Equal(t, "pr-age", s.Sort)
+	assert.Equal(t, want, s.Rehearsal)
+}
