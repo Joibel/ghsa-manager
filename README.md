@@ -90,6 +90,8 @@ upstream branch even on its own) or `nothing to merge`. Under a failed entry,
 the screen lists the conflicting paths per branch. `ghsa-manager rehearse` does
 the same from the command line and prints the result with the paths. It exits
 non-zero only when the rehearsal couldn't run, not when it finds collisions.
+The first rehearsal fetches upstream's whole history and can take several
+minutes, so run `rehearse` with a long timeout (or press `M` first).
 
 The rehearsal never pushes anything and never touches the security checkout.
 It fetches upstream's branches and the forks' PR heads from github.com over

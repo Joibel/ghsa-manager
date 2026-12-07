@@ -256,6 +256,8 @@ func ReleasePrompt(o *Opener, set []model.Advisory) string {
 	fmt.Fprintf(&b, "The set may have changed since: `%s status %s` shows the current one.\n", self, o.repoFlags())
 	fmt.Fprintf(&b, "`%s rehearse %s` merges the set, in order, onto upstream's branches in a private local "+
 		"repository, and prints how each advisory fares and the paths that conflict.\n", self, o.repoFlags())
+	b.WriteString("The first rehearsal fetches upstream's whole history and can take several minutes, " +
+		"so run it with a long timeout (or ask Alan to press M in ghsa-manager first).\n")
 	writeRules(&b, o, "<GHSA-ID>")
 	b.WriteString("Don't push to any fork's PR branch without Alan's say-so in this chat.\n")
 	fmt.Fprintf(&b, "\nStart by running the rehearsal with `%s rehearse %s`. Then ask Alan which collision to look at.",

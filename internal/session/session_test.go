@@ -347,6 +347,8 @@ func TestReleasePrompt(t *testing.T) {
 		"Never put advisory details anywhere outside",
 		"never push to the public upstream, argoproj/argo-workflows",
 		"Don't push to any fork's PR branch without Alan's say-so in this chat.",
+		"The first rehearsal fetches upstream's whole history and can take several minutes, " +
+			"so run it with a long timeout (or ask Alan to press M in ghsa-manager first).",
 	} {
 		assert.Contains(t, p, want)
 	}
