@@ -13,7 +13,7 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · A Claude on set · enter open advisory · p open PR · f make fork · r refresh · q quit"
+const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · +/- more/fewer runs at once · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · A Claude on set · enter open advisory · p open PR · f make fork · r refresh · q quit"
 
 func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch {
@@ -33,6 +33,12 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.moveCursor(1)
 	case "r":
 		return m, m.fetch()
+	case "+", "=":
+		m.maxRuns++
+		// Starts wait for a fresh in-flight count.
+		return m, m.fetch()
+	case "-":
+		m.maxRuns = max(0, m.maxRuns-1)
 	case "S":
 		m.updateState(func(s *state.State) error {
 			s.Sort = string(releaseset.NextSort(releaseset.Sort(s.Sort)))

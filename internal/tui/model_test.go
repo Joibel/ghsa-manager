@@ -766,3 +766,31 @@ func TestRehearseFails(t *testing.T) {
 	assert.NotContains(t, v, "rehearsing…")
 	assert.Equal(t, prev, stateOf(t, m).Rehearsal)
 }
+
+func TestRaisingTheCapStartsAfterAFreshCount(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3} // full at the default cap of 3
+	m := load(t, newModel(t, f), f)
+	m = key(m, "c")
+	m = load(t, m, f)
+	require.Empty(t, m.running, "no slot free at 3/3")
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("+")})
+	m = asModel(t, next)
+	assert.Contains(t, m.View(), "running 3/4")
+	assert.Empty(t, m.running, "starts wait for a fresh count")
+	require.NotNil(t, cmd, "raising the cap fetches a fresh count")
+	_, cmd = loadCmd(t, m, f)
+	assert.Equal(t, []int{1}, runCmd(t, cmd).prs, "one slot frees one PR")
+}
+
+func TestLoweringTheCapToZeroPausesStarts(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 0}
+	m := load(t, newModel(t, f), f)
+	for range 4 { // one past zero: the cap stops there
+		m = key(m, "-")
+	}
+	assert.Contains(t, m.View(), "running 0/0 (paused)")
+	m = key(m, "c")
+	m = load(t, m, f)
+	assert.Empty(t, m.running, "nothing starts at a cap of 0")
+	assert.Len(t, queueOf(t, m), 1, "the advisory stays queued")
+}

@@ -58,7 +58,8 @@ type Deps struct {
 	Now       func() time.Time
 	StatePath string
 	Refresh   time.Duration
-	MaxRuns   int
+	// MaxRuns is the cap on in-flight mirror CI runs the screen starts with.
+	MaxRuns int
 	// Supported is how many supported release branches the checklist expects.
 	Supported int
 }
@@ -86,6 +87,9 @@ type Model struct {
 	selPR          int
 	listCursor     int
 	mirrorInFlight int
+	// maxRuns is the cap on in-flight mirror CI runs: Deps.MaxRuns at first,
+	// then changed with + and -. At 0 nothing new starts.
+	maxRuns int
 	// width is the terminal's, for trimming titles; 0 until known.
 	width int
 	// height is the terminal's, for scrolling the rows; 0 until known.
@@ -163,7 +167,7 @@ func New(d Deps) Model {
 	if d.Refresh == 0 {
 		d.Refresh = 5 * time.Minute
 	}
-	return Model{deps: d, selPR: -1}
+	return Model{deps: d, selPR: -1, maxRuns: max(0, d.MaxRuns)}
 }
 
 // Init starts the first fetch and the refresh ticker.
@@ -336,7 +340,7 @@ func (m *Model) schedule() tea.Cmd {
 	if m.running != "" {
 		return nil
 	}
-	starts := queue.Next(m.loadState(), m.mirrorInFlight, m.countedAt, m.deps.MaxRuns)
+	starts := queue.Next(m.loadState(), m.mirrorInFlight, m.countedAt, m.maxRuns)
 	if len(starts) == 0 {
 		return nil
 	}

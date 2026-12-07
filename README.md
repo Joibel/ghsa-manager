@@ -51,7 +51,8 @@ ghsa-manager rehearse   # rehearse the release set's merge and print the result
 ```
 
 Keys: `c` mark for CI · `u` unmark · `t`/`b` send to the top or bottom of the
-queue · `x` clear stuck runs · `R` post the current CI results now (no re-run) · `l` open the release checklist · `a` open the advisory's Claude session · `enter` open the advisory · `p` open the PR ·
+queue · `+`/`-` raise or lower the cap on CI runs at once (from `--max-runs`,
+default 3; 0 pauses new starts) · `x` clear stuck runs · `R` post the current CI results now (no re-run) · `l` open the release checklist · `a` open the advisory's Claude session · `enter` open the advisory · `p` open the PR ·
 `f` make a fork · `s` add to or remove from the release set · `J`/`K` move
 down or up in the set · `S` cycle the sort · `M` rehearse the set's merge ·
 `A` open the release set's Claude session · `r` refresh · `q` quit.

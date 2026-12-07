@@ -217,7 +217,11 @@ func (m Model) footer(s *state.State) string {
 		queued += len(e.Pending)
 	}
 	inFlight := queue.InFlight(s, m.mirrorInFlight, m.countedAt)
-	line := fmt.Sprintf(" running %d/%d · queued %d", inFlight, m.deps.MaxRuns, queued)
+	line := fmt.Sprintf(" running %d/%d", inFlight, m.maxRuns)
+	if m.maxRuns == 0 {
+		line += " (paused)"
+	}
+	line += fmt.Sprintf(" · queued %d", queued)
 	if m.running != "" {
 		line += " · pushing " + m.running + " (touch YubiKey)"
 	}

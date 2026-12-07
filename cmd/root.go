@@ -61,7 +61,7 @@ The upstream and mirror repositories come from the config file
 			return nil
 		},
 	}
-	root.Flags().IntVar(&maxRuns, "max-runs", 3, "most mirror CI runs in flight at once")
+	root.Flags().IntVar(&maxRuns, "max-runs", 3, "most mirror CI runs in flight at once, to start with; + and - change it in the TUI")
 	root.Flags().DurationVar(&refresh, "refresh", 5*time.Minute, "how often to refresh from GitHub")
 	root.PersistentFlags().StringVar(&upstream, "upstream", "", "repository whose draft advisories to track (owner/name)")
 	root.PersistentFlags().StringVar(&mirrorRepo, "mirror", "", "private mirror repository where fix PRs' CI runs (owner/name)")
