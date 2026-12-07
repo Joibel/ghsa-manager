@@ -64,15 +64,19 @@ func Empty() *State {
 	return &State{CommentIDs: map[string]int64{}, Bases: map[string]model.RecordedBase{}, Failures: map[string]map[int]string{}, Checks: map[string]model.Checks{}}
 }
 
-// Path is the state file for an upstream:
-// $XDG_STATE_HOME/ghsa-manager/<owner>_<repo>.json, defaulting to
-// ~/.local/state/ghsa-manager/.
-func Path(upstream string) string {
+// Dir is the tool's state directory: $XDG_STATE_HOME/ghsa-manager, defaulting
+// to ~/.local/state/ghsa-manager.
+func Dir() string {
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
 		base = filepath.Join(os.Getenv("HOME"), ".local", "state")
 	}
-	return filepath.Join(base, "ghsa-manager", strings.ReplaceAll(upstream, "/", "_")+".json")
+	return filepath.Join(base, "ghsa-manager")
+}
+
+// Path is the state file for an upstream: <Dir>/<owner>_<repo>.json.
+func Path(upstream string) string {
+	return filepath.Join(Dir(), strings.ReplaceAll(upstream, "/", "_")+".json")
 }
 
 // Load reads the state file. A missing file is an empty state.
