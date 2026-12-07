@@ -94,7 +94,7 @@ func TestGitNeverPrompts(t *testing.T) {
 	r := &Repo{Dir: t.TempDir()}
 	cmd := r.git(t.Context(), "credential", "fill")
 	cmd.Stdin = strings.NewReader("protocol=https\nhost=example.invalid\n\n")
-	_, err := run(cmd)
+	_, err := runGit(cmd)
 	assert.NoFileExists(t, marker, "git ran an askpass program")
 	assert.Error(t, err, "git found a credential")
 }
@@ -156,6 +156,21 @@ func TestFetchAndMerge(t *testing.T) {
 	require.Error(t, err)
 	_, err = r.RevParse(ctx, "refs/ghsa/G/9")
 	require.Error(t, err)
+}
+
+func TestFetchIgnoresTags(t *testing.T) {
+	f := newFixture(t)
+	f.git(f.url(upstream), "tag", "v1", "main")
+	f.forkPR(fork, 1, "main", map[string]string{"b.go": "package a\n\nconst B = 2\n"})
+	// The fork's v1 is a different commit from upstream's, as a fork's tags can be.
+	f.git(f.url(fork), "tag", "v1", "refs/pull/1/head")
+	r := openFixtureRepo(t, f)
+	ctx := t.Context()
+
+	require.NoError(t, r.Fetch(ctx, upstream, "refs/heads/main:refs/upstream/main"))
+	require.NoError(t, r.Fetch(ctx, fork, "refs/pull/1/head:refs/ghsa/G/1"))
+	_, err := r.RevParse(ctx, "refs/tags/v1")
+	require.Error(t, err, "a tag was fetched")
 }
 
 func TestCommitTreeNeverSigns(t *testing.T) {

@@ -41,7 +41,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	r := &Repo{Dir: dir, URL: func(repo string) string { return "https://github.com/" + repo + ".git" }}
 	_, err := os.Stat(filepath.Join(dir, "HEAD"))
 	if errors.Is(err, fs.ErrNotExist) {
-		_, err = run(r.git(ctx, "init", "--bare", "--quiet", "--shared=0600"))
+		_, err = runGit(r.git(ctx, "init", "--bare", "--quiet", "--shared=0600"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("opening rehearsal repository: %w", err)
@@ -87,10 +87,11 @@ func (r *Repo) Lock() (func() error, error) {
 	}, nil
 }
 
-// Fetch fetches refspecs from repo ("owner/repo").
+// Fetch fetches refspecs from repo ("owner/repo"). No tags come with them: forks
+// and upstream can have different tags of the same name.
 func (r *Repo) Fetch(ctx context.Context, repo string, refspecs ...string) error {
-	args := append([]string{"fetch", "--quiet", "--no-write-fetch-head", "--end-of-options", r.URL(repo)}, refspecs...)
-	if _, err := run(r.git(ctx, args...)); err != nil {
+	args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--end-of-options", r.URL(repo)}, refspecs...)
+	if _, err := runGit(r.git(ctx, args...)); err != nil {
 		return fmt.Errorf("fetching from %s: %w", repo, err)
 	}
 	return nil
@@ -98,7 +99,7 @@ func (r *Repo) Fetch(ctx context.Context, repo string, refspecs ...string) error
 
 // RevParse resolves ref to an object name.
 func (r *Repo) RevParse(ctx context.Context, ref string) (string, error) {
-	out, err := run(r.git(ctx, "rev-parse", "--verify", "--end-of-options", ref))
+	out, err := runGit(r.git(ctx, "rev-parse", "--verify", "--end-of-options", ref))
 	if err != nil {
 		return "", fmt.Errorf("resolving %s: %w", ref, err)
 	}
@@ -109,7 +110,7 @@ func (r *Repo) RevParse(ctx context.Context, ref string) (string, error) {
 // conflicts is nil when it's clean; otherwise it lists the conflicted paths.
 func (r *Repo) MergeTree(ctx context.Context, ours, theirs string) (string, []string, error) {
 	cmd := r.git(ctx, "merge-tree", "--write-tree", "--name-only", "--no-messages", "--end-of-options", ours, theirs)
-	out, err := run(cmd)
+	out, err := runGit(cmd)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -131,7 +132,7 @@ func (r *Repo) CommitTree(ctx context.Context, tree string, parents ...string) (
 	for _, p := range parents {
 		args = append(args, "-p", p)
 	}
-	out, err := run(r.git(ctx, append(args, tree)...))
+	out, err := runGit(r.git(ctx, append(args, tree)...))
 	if err != nil {
 		return "", fmt.Errorf("committing %s: %w", tree, err)
 	}
@@ -160,9 +161,9 @@ func (r *Repo) git(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// run runs cmd and returns its stdout. A failure carries git's stderr; the
+// runGit runs cmd and returns its stdout. A failure carries git's stderr; the
 // *exec.ExitError stays in the chain.
-func run(cmd *exec.Cmd) (string, error) {
+func runGit(cmd *exec.Cmd) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
