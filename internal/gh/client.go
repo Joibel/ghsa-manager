@@ -2,6 +2,7 @@ package gh
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/go-github/v90/github"
@@ -32,10 +33,15 @@ type Repos struct {
 	Mirror   Repo
 }
 
-// NewClient returns a go-github client authenticated with token. Tests pass
-// extra options, such as github.WithURLs pointing at an httptest server.
+// NewClient returns a go-github client authenticated with token. It retries
+// reads that hit a passing GitHub outage (see retry). Tests pass extra
+// options, such as github.WithURLs pointing at an httptest server.
 func NewClient(token string, opts ...github.ClientOptionsFunc) (*github.Client, error) {
-	c, err := github.NewClient(append([]github.ClientOptionsFunc{github.WithAuthToken(token)}, opts...)...)
+	base := []github.ClientOptionsFunc{
+		github.WithAuthToken(token),
+		github.WithTransport(retry{next: http.DefaultTransport, delays: retryDelays()}),
+	}
+	c, err := github.NewClient(append(base, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("creating GitHub client: %w", err)
 	}

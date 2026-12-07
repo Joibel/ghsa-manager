@@ -794,3 +794,22 @@ func TestLoweringTheCapToZeroPausesStarts(t *testing.T) {
 	assert.Empty(t, m.running, "nothing starts at a cap of 0")
 	assert.Len(t, queueOf(t, m), 1, "the advisory stays queued")
 }
+
+func TestFailedFetchIsTriedAgainSoon(t *testing.T) {
+	f := &fakes{snap: snapshot()}
+	m := newModel(t, f)
+	failed := snapMsg{snap: source.Snapshot{Err: errors.New("listing jobs of run 1: 502 Server Error")}}
+	next, cmd := m.Update(failed)
+	m = asModel(t, next)
+	assert.Contains(t, m.View(), "502 Server Error (trying again in 30s)")
+	require.NotNil(t, cmd, "a retry is scheduled")
+	next, cmd = m.Update(failed)
+	m = asModel(t, next)
+	assert.Nil(t, cmd, "one retry waits at a time")
+	next, cmd = m.Update(retryMsg{})
+	m = asModel(t, next)
+	require.NotNil(t, cmd, "the retry fetches")
+	m = load(t, m, f)
+	assert.Contains(t, m.View(), idA)
+	assert.NotContains(t, m.View(), "trying again")
+}

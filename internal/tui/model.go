@@ -31,6 +31,9 @@ const (
 	runTimeout = 25 * time.Minute
 	// callTimeout bounds a single re-run or report call.
 	callTimeout = 2 * time.Minute
+	// fetchRetry is how soon a failed fetch is tried again, rather than at the
+	// next refresh: at startup there is nothing else to show.
+	fetchRetry = 30 * time.Second
 )
 
 // Deps is everything the screen does outside itself. cmd wires the real
@@ -99,6 +102,9 @@ type Model struct {
 	confirmCVE bool
 	// rehearsing is true while a rehearsal runs.
 	rehearsing bool
+	// retrying is true while a retry of a failed fetch is waiting, so failures
+	// meanwhile don't stack up more.
+	retrying bool
 }
 
 // flight is a CI run re-run or adopted without ghsa-ci.sh.
@@ -127,8 +133,9 @@ type (
 		err error
 		rep rehearse.Report
 	}
-	noteMsg string
-	tickMsg time.Time
+	noteMsg  string
+	tickMsg  time.Time
+	retryMsg struct{}
 )
 
 // rowKind is what a screen line is. Only advisory and PR rows can be selected.
@@ -202,8 +209,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.key(msg)
 	case snapMsg:
 		if msg.snap.Err != nil {
-			m.err = msg.snap.Err.Error()
-			return m, nil
+			m.err = fmt.Sprintf("%v (trying again in %s)", msg.snap.Err, fetchRetry)
+			if m.retrying {
+				return m, nil
+			}
+			m.retrying = true
+			return m, tea.Tick(fetchRetry, func(time.Time) tea.Msg { return retryMsg{} })
 		}
 		m.err = ""
 		m.snap, m.mirrorInFlight, m.countedAt = msg.snap, msg.inFlight, msg.countedAt
@@ -228,6 +239,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tickMsg:
 		return m, tea.Batch(m.fetch(), m.tick())
+	case retryMsg:
+		m.retrying = false
+		return m, m.fetch()
 	}
 	return m, nil
 }

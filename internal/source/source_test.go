@@ -156,7 +156,7 @@ func TestFetch_AssemblesAdvisories(t *testing.T) {
 }
 
 func TestFetch_ErrorReturnsNoPartialData(t *testing.T) {
-	snap := fakeGitHub(t, http.StatusInternalServerError, false).Fetch(t.Context(), nil)
+	snap := fakeGitHub(t, http.StatusForbidden, false).Fetch(t.Context(), nil)
 	require.Error(t, snap.Err)
 	assert.Empty(t, snap.Advisories)
 }
@@ -202,7 +202,7 @@ func TestFetchReleases(t *testing.T) {
 }
 
 func TestFetchReleases_ErrorFailsSnapshot(t *testing.T) {
-	snap := fakeGitHubRefs(t, http.StatusOK, false, http.StatusInternalServerError).Fetch(t.Context(), nil)
+	snap := fakeGitHubRefs(t, http.StatusOK, false, http.StatusForbidden).Fetch(t.Context(), nil)
 	require.Error(t, snap.Err)
 }
 
@@ -229,6 +229,6 @@ func TestFetchUpstreamTips_MissingBaseIsLeftOut(t *testing.T) {
 }
 
 func TestFetchUpstreamTips_ErrorFailsSnapshot(t *testing.T) {
-	snap := fakeGitHubUpstream(t, http.StatusOK, false, http.StatusOK, http.StatusInternalServerError).Fetch(t.Context(), nil)
+	snap := fakeGitHubUpstream(t, http.StatusOK, false, http.StatusOK, http.StatusForbidden).Fetch(t.Context(), nil)
 	require.Error(t, snap.Err)
 }
