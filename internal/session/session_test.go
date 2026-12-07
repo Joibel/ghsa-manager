@@ -279,3 +279,93 @@ func TestSessionIDStable(t *testing.T) {
 	_, err := uuid.Parse(id)
 	require.NoError(t, err)
 }
+
+// set is a release set of two advisories, the second with no fork yet.
+func set() []model.Advisory {
+	return []model.Advisory{advisory(), {
+		ID: "GHSA-dddd-eeee-ffff", URL: "https://github.com/argoproj/argo-workflows/security/advisories/GHSA-dddd-eeee-ffff",
+		Summary: "SECRET-TITLE-2", Description: "SECRET-BODY-2",
+	}}
+}
+
+func TestOpenReleaseStarts(t *testing.T) {
+	f, o := setup(t)
+	msg, err := o.OpenRelease(context.Background(), set())
+	require.NoError(t, err)
+	assert.Equal(t, "Started Claude on release-set", msg)
+	require.Len(t, f.calls, 5)
+	assert.Equal(t, "$ tmux list-windows -a -F #{window_id} #{@ghsa_key}", f.calls[0])
+	w := f.calls[1]
+	assert.True(t, strings.HasPrefix(w, "$ tmux new-window -P -F #{window_id} -n release-set -c "+o.Checkout+
+		" -e CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 'claude' "), w)
+	assert.Contains(t, w, `'--strict-mcp-config' '--mcp-config' '{"mcpServers":{}}'`)
+	id := session.SessionID(upstream, session.ReleaseKey)
+	assert.Contains(t, w, `'--session-id' '`+id+`' '--' 'This session`)
+	assert.Equal(t, []string{
+		"$ tmux set-option -w -t @7 @ghsa_key release-set",
+		"$ tmux set-option -w -t @7 allow-rename off",
+		"$ tmux set-option -w -t @7 allow-set-title off",
+	}, f.calls[2:])
+}
+
+func TestOpenReleaseSwitches(t *testing.T) {
+	f, o := setup(t)
+	o.Pane = "%3"
+	f.windows = "@3 \n@4 " + ghsa + "\n@5 release-set\n"
+	f.clients = "300\t/dev/pts/2\tdefault_b\t%3\n"
+	msg, err := o.OpenRelease(context.Background(), set())
+	require.NoError(t, err)
+	assert.Equal(t, "Switched to release-set", msg)
+	assert.Equal(t, []string{
+		"$ tmux list-windows -a -F #{window_id} #{@ghsa_key}",
+		"$ tmux list-clients -F #{client_activity}\t#{client_name}\t#{session_name}\t#{pane_id}",
+		"$ tmux switch-client -c /dev/pts/2 -t default_b:@5",
+	}, f.calls)
+}
+
+func TestReleasePrompt(t *testing.T) {
+	_, o := setup(t)
+	s := set()
+	p := session.ReleasePrompt(o, s)
+	self := "'/usr/local/bin/ghsa-manager'"
+	repos := " --upstream argoproj/argo-workflows --mirror pipekit/argo-workflows-private-mirror"
+	for _, want := range []string{
+		"1. " + ghsa + " " + s[0].URL + "\n",
+		"https://github.com/" + s[0].Fork,
+		s[0].PRs[0].URL + " (base main)", s[0].PRs[1].URL + " (base release-4.1)",
+		"2. GHSA-dddd-eeee-ffff " + s[1].URL + "\n",
+		"in merge order",
+		self + " rehearse" + repos,
+		self + " status" + repos,
+		// The advisory sessions' rules.
+		"gh api repos/argoproj/argo-workflows/security-advisories/",
+		"gh api -X PATCH repos/argoproj/argo-workflows/security-advisories/",
+		"only after Alan agrees in this chat",
+		self + " request-cve" + repos,
+		"Never post comments on the advisory",
+		"never publish the advisory",
+		"Never put advisory details anywhere outside",
+		"never push to the public upstream, argoproj/argo-workflows",
+		"Don't push to any fork's PR branch without Alan's say-so in this chat.",
+	} {
+		assert.Contains(t, p, want)
+	}
+	assert.Less(t, strings.Index(p, "1. "+ghsa), strings.Index(p, "2. GHSA-dddd-eeee-ffff"), "set order")
+	assert.True(t, strings.HasSuffix(p, "Then ask Alan which collision to look at."), p)
+}
+
+func TestReleasePromptKeepsDetailsOut(t *testing.T) {
+	f, o := setup(t)
+	s := set()
+	p := session.ReleasePrompt(o, s)
+	_, err := o.OpenRelease(context.Background(), s)
+	require.NoError(t, err)
+	for name, str := range map[string]string{"prompt": p, "command": f.newWindow(t)} {
+		for _, secret := range []string{"SECRET-TITLE", "SECRET-BODY", "SECRET-PR"} {
+			assert.NotContains(t, str, secret, name)
+		}
+		for _, want := range []string{ghsa, "GHSA-dddd-eeee-ffff", s[0].Fork, "rehearse"} {
+			assert.Contains(t, str, want, name)
+		}
+	}
+}

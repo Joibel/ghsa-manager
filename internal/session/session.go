@@ -1,12 +1,13 @@
 // Package session opens an advisory's interactive Claude Code session: a tmux
-// window running Claude in the security checkout, one per advisory. Opening it
-// again switches to the window if it's still there, or resumes the session if
-// not. Modelled on todaydeck's internal/workspace.
+// window running Claude in the security checkout, one per advisory, and one
+// more for the release set. Opening it again switches to the window if it's
+// still there, or resumes the session if not. Modelled on todaydeck's
+// internal/workspace.
 //
 // Claude runs with no MCP servers, both when starting and when resuming. Its
-// command line carries only the GHSA ID, the upstream, links, the fork's name,
-// the open checklist items' names and fixed rule text: never the advisory's
-// title or description.
+// command line carries only GHSA IDs, set positions, the upstream and mirror,
+// links, forks' names, the open checklist items' names and fixed rule text:
+// never an advisory's title or description.
 package session
 
 import (
@@ -26,8 +27,13 @@ import (
 // ClaudeCmd is Claude Code's command.
 const ClaudeCmd = "claude"
 
-// windowKey is the tmux window option that tags a window with its advisory.
+// windowKey is the tmux window option that tags a window with its advisory's
+// GHSA ID, or ReleaseKey.
 const windowKey = "@ghsa_key"
+
+// ReleaseKey is the release set session's window name, @ghsa_key and session
+// ID seed.
+const ReleaseKey = "release-set"
 
 // ErrNoTmux means ghsa-manager isn't running inside tmux.
 var ErrNoTmux = errors.New("not inside tmux: run ghsa-manager in tmux to open a Claude session")
@@ -77,10 +83,24 @@ func SessionID(upstream gh.Repo, ghsa string) string { //nolint:revive // the in
 // Open opens a's Claude session and returns a line saying what it did. open
 // is the checklist's open items, for a new session's prompt.
 func (o *Opener) Open(ctx context.Context, a model.Advisory, open []model.Item) (string, error) {
+	return o.openWindow(ctx, a.ID, Prompt(o, a, open))
+}
+
+// OpenRelease opens the release set's Claude session and returns a line saying
+// what it did. set is the set's advisories in merge order, for a new session's
+// prompt.
+func (o *Opener) OpenRelease(ctx context.Context, set []model.Advisory) (string, error) {
+	return o.openWindow(ctx, ReleaseKey, ReleasePrompt(o, set))
+}
+
+// openWindow switches to key's window if it's open, or else opens one running
+// Claude: resuming key's session if there is one, or starting it with prompt.
+// key is the window's name, its @ghsa_key and its session ID's seed.
+func (o *Opener) openWindow(ctx context.Context, key, prompt string) (string, error) {
 	if !o.InTmux {
 		return "", ErrNoTmux
 	}
-	target, found, err := o.findWindow(ctx, a.ID)
+	target, found, err := o.findWindow(ctx, key)
 	if err != nil {
 		return "", err
 	}
@@ -88,7 +108,7 @@ func (o *Opener) Open(ctx context.Context, a model.Advisory, open []model.Item) 
 		if err = o.switchTo(ctx, target); err != nil {
 			return "", err
 		}
-		return "Switched to " + a.ID, nil
+		return "Switched to " + key, nil
 	}
 	switch {
 	case !filepath.IsAbs(o.Checkout):
@@ -96,7 +116,7 @@ func (o *Opener) Open(ctx context.Context, a model.Advisory, open []model.Item) 
 	case !isDir(o.Checkout):
 		return "", fmt.Errorf(`the checkout %s is missing; set "checkout" in the config`, o.Checkout)
 	}
-	id := SessionID(o.Upstream, a.ID)
+	id := SessionID(o.Upstream, key)
 	resumed := o.sessionExists(id)
 	claude := append([]string{ClaudeCmd}, noMCP...)
 	if resumed {
@@ -104,11 +124,11 @@ func (o *Opener) Open(ctx context.Context, a model.Advisory, open []model.Item) 
 	} else {
 		// --mcp-config takes several values: "--" ends them, or the prompt
 		// would be read as one.
-		claude = append(claude, "--session-id", id, "--", Prompt(o, a, open))
+		claude = append(claude, "--session-id", id, "--", prompt)
 	}
 	// Claude retitles the terminal from the conversation, which would carry
 	// advisory details into the window's name and the outer terminal's title.
-	args := []string{"new-window", "-P", "-F", "#{window_id}", "-n", a.ID, "-c", o.Checkout,
+	args := []string{"new-window", "-P", "-F", "#{window_id}", "-n", key, "-c", o.Checkout,
 		"-e", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1"}
 	if o.ClaudeConfigDir != "" {
 		args = append(args, "-e", "CLAUDE_CONFIG_DIR="+o.ClaudeConfigDir)
@@ -118,28 +138,28 @@ func (o *Opener) Open(ctx context.Context, a model.Advisory, open []model.Item) 
 		return "", err
 	}
 	win = strings.TrimSpace(win)
-	// The window's name stays the GHSA ID: nothing in it may rename it or set
-	// its pane's title.
-	for _, opt := range [][]string{{windowKey, a.ID}, {"allow-rename", "off"}, {"allow-set-title", "off"}} {
+	// The window's name stays the key: nothing in it may rename it or set its
+	// pane's title.
+	for _, opt := range [][]string{{windowKey, key}, {"allow-rename", "off"}, {"allow-set-title", "off"}} {
 		if _, err = o.Run(ctx, "", "tmux", "set-option", "-w", "-t", win, opt[0], opt[1]); err != nil {
 			return "", err
 		}
 	}
 	if resumed {
-		return "Resumed Claude on " + a.ID, nil
+		return "Resumed Claude on " + key, nil
 	}
-	return "Started Claude on " + a.ID, nil
+	return "Started Claude on " + key, nil
 }
 
-// findWindow returns the tmux window already open for the advisory ghsa.
-func (o *Opener) findWindow(ctx context.Context, ghsa string) (string, bool, error) {
+// findWindow returns the tmux window already open for key.
+func (o *Opener) findWindow(ctx context.Context, key string) (string, bool, error) {
 	out, err := o.Run(ctx, "", "tmux", "list-windows", "-a", "-F", "#{window_id} #{"+windowKey+"}")
 	if err != nil {
 		return "", false, err
 	}
 	for line := range strings.Lines(out) {
 		target, k, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if k == ghsa {
+		if k == key {
 			return target, true, nil
 		}
 	}
@@ -160,24 +180,10 @@ func isDir(p string) bool {
 // the checklist still needs, and the rules for embargoed work. It never
 // contains the advisory's title or description.
 func Prompt(o *Opener, a model.Advisory, open []model.Item) string {
-	api := fmt.Sprintf("repos/%s/security-advisories/%s", o.Upstream, a.ID)
 	var b strings.Builder
 	fmt.Fprintf(&b, "This session is for the draft security advisory %s on %s: %s\n", a.ID, o.Upstream, a.URL)
 	b.WriteString("It is embargoed security work, and this session may be resumed over several days.\n")
-	if a.Fork != "" {
-		fmt.Fprintf(&b, "Its temporary private fork is %s: https://github.com/%s\n", a.Fork, a.Fork)
-	} else {
-		b.WriteString("It has no temporary private fork yet.\n")
-	}
-	if len(a.PRs) > 0 {
-		prs := make([]string, len(a.PRs))
-		for i, p := range a.PRs {
-			prs[i] = fmt.Sprintf("%s (base %s)", p.URL, p.Base)
-		}
-		fmt.Fprintf(&b, "Its fix PRs are %s.\n", strings.Join(prs, ", "))
-	} else {
-		b.WriteString("It has no fix PRs yet.\n")
-	}
+	writeForkAndPRs(&b, "", a)
 	if len(open) > 0 {
 		names := make([]string, len(open))
 		for i, it := range open {
@@ -187,18 +193,73 @@ func Prompt(o *Opener, a model.Advisory, open []model.Item) string {
 	} else {
 		b.WriteString("Every item of its release checklist is done or waived.\n")
 	}
+	writeRules(&b, o, a.ID)
+	b.WriteString("\nStart by getting your bearings: read the advisory, its fix PRs and the state of this checkout. " +
+		"Then ask Alan what to work on.")
+	return b.String()
+}
+
+// writeForkAndPRs writes a's fork and fix PR links, each line starting with
+// indent.
+func writeForkAndPRs(b *strings.Builder, indent string, a model.Advisory) {
+	if a.Fork != "" {
+		fmt.Fprintf(b, "%sIts temporary private fork is %s: https://github.com/%s\n", indent, a.Fork, a.Fork)
+	} else {
+		fmt.Fprintf(b, "%sIt has no temporary private fork yet.\n", indent)
+	}
+	if len(a.PRs) > 0 {
+		prs := make([]string, len(a.PRs))
+		for i, p := range a.PRs {
+			prs[i] = fmt.Sprintf("%s (base %s)", p.URL, p.Base)
+		}
+		fmt.Fprintf(b, "%sIts fix PRs are %s.\n", indent, strings.Join(prs, ", "))
+	} else {
+		fmt.Fprintf(b, "%sIt has no fix PRs yet.\n", indent)
+	}
+}
+
+// writeRules writes the rules every session follows for embargoed work. ghsa
+// is the session's advisory, or a placeholder for the release set's session.
+func writeRules(b *strings.Builder, o *Opener, ghsa string) {
+	api := fmt.Sprintf("repos/%s/security-advisories/%s", o.Upstream, ghsa)
 	b.WriteString("\nThe rules for this session:\n")
-	fmt.Fprintf(&b, "Read the advisory with `gh api %s`.\n", api)
-	fmt.Fprintf(&b, "Change it only with `gh api -X PATCH %s`, and only after Alan agrees in this chat.\n", api)
-	fmt.Fprintf(&b, "Request a CVE only with `%s request-cve --upstream %s --mirror %s %s`.\n",
-		shellJoin([]string{o.Self}), o.Upstream, o.Mirror, a.ID)
+	fmt.Fprintf(b, "Read the advisory with `gh api %s`.\n", api)
+	fmt.Fprintf(b, "Change it only with `gh api -X PATCH %s`, and only after Alan agrees in this chat.\n", api)
+	fmt.Fprintf(b, "Request a CVE only with `%s request-cve %s %s`.\n", shellJoin([]string{o.Self}), o.repoFlags(), ghsa)
 	b.WriteString("Never post comments on the advisory (the reporter sees them and they can't be deleted), " +
 		"never publish the advisory, and never change its state.\n")
 	b.WriteString("Never put advisory details anywhere outside GitHub's private surfaces (the advisory and its " +
 		"temporary private fork) and this session.\n")
-	fmt.Fprintf(&b, "Work only in this checkout, and never push to the public upstream, %s.\n", o.Upstream)
-	b.WriteString("\nStart by getting your bearings: read the advisory, its fix PRs and the state of this checkout. " +
-		"Then ask Alan what to work on.")
+	fmt.Fprintf(b, "Work only in this checkout, and never push to the public upstream, %s.\n", o.Upstream)
+}
+
+// repoFlags are the flags naming ghsa-manager's repositories, for the
+// commands a session runs.
+func (o *Opener) repoFlags() string {
+	return fmt.Sprintf("--upstream %s --mirror %s", o.Upstream, o.Mirror)
+}
+
+// ReleasePrompt is the release set session's first message: the set in merge
+// order, the commands that show it and rehearse its merge, and the rules for
+// embargoed work. It never contains the advisories' titles or descriptions.
+func ReleasePrompt(o *Opener, set []model.Advisory) string {
+	self := shellJoin([]string{o.Self})
+	var b strings.Builder
+	fmt.Fprintf(&b, "This session is for the release set on %s: the draft security advisories Alan plans to "+
+		"merge in the next release, in merge order.\n", o.Upstream)
+	b.WriteString("It is embargoed security work, and this session may be resumed over several days.\n")
+	b.WriteString("When it started, the set was:\n")
+	for i, a := range set {
+		fmt.Fprintf(&b, "%d. %s %s\n", i+1, a.ID, a.URL)
+		writeForkAndPRs(&b, "   ", a)
+	}
+	fmt.Fprintf(&b, "The set may have changed since: `%s status %s` shows the current one.\n", self, o.repoFlags())
+	fmt.Fprintf(&b, "`%s rehearse %s` merges the set, in order, onto upstream's branches in a private local "+
+		"repository, and prints how each advisory fares and the paths that conflict.\n", self, o.repoFlags())
+	writeRules(&b, o, "<GHSA-ID>")
+	b.WriteString("Don't push to any fork's PR branch without Alan's say-so in this chat.\n")
+	fmt.Fprintf(&b, "\nStart by running the rehearsal with `%s rehearse %s`. Then ask Alan which collision to look at.",
+		self, o.repoFlags())
 	return b.String()
 }
 

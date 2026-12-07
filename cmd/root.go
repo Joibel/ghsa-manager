@@ -67,6 +67,7 @@ The upstream and mirror repositories come from the config file
 	root.PersistentFlags().StringVar(&mirrorRepo, "mirror", "", "private mirror repository where fix PRs' CI runs (owner/name)")
 	root.AddCommand(NewStatusCmd(&upstream, &mirrorRepo))
 	root.AddCommand(NewRequestCVECmd(&upstream, &mirrorRepo))
+	root.AddCommand(NewRehearseCmd(&upstream, &mirrorRepo))
 	return root
 }
 
@@ -88,6 +89,7 @@ func deps(c *github.Client, cfg config.Config, maxRuns int, refresh time.Duratio
 	src := source.New(c, facts, repos)
 	run := runner.Runner{Script: runner.FromMirror(c, repos.Mirror)}
 	statePath := state.Path(repos.Upstream.String())
+	o := opener(repos, cfg.Checkout)
 	return tui.Deps{
 		Fetch:    src.Fetch,
 		InFlight: facts.InFlight,
@@ -110,7 +112,8 @@ func deps(c *github.Client, cfg config.Config, maxRuns int, refresh time.Duratio
 		RequestCVE: func(ctx context.Context, ghsa string) error {
 			return cve.Request(ctx, c, repos.Upstream, statePath, ghsa, time.Now())
 		},
-		OpenSession: openSession(repos, cfg.Checkout),
+		OpenSession:        openSession(o),
+		OpenReleaseSession: openReleaseSession(o),
 		Rehearse: func(ctx context.Context, set []model.Advisory) (rehearse.Report, error) {
 			return rehearseSet(ctx, repos.Upstream, set)
 		},
@@ -137,9 +140,8 @@ func rehearseSet(ctx context.Context, upstream gh.Repo, set []model.Advisory) (r
 	return rehearse.Run(ctx, repo, upstream.String(), rehearse.Entries(set), time.Now())
 }
 
-// openSession opens an advisory's Claude session in tmux, in the security
-// checkout.
-func openSession(repos gh.Repos, checkout string) func(context.Context, model.Advisory, []model.Item) (string, error) {
+// opener opens Claude sessions in tmux, in the security checkout.
+func opener(repos gh.Repos, checkout string) *session.Opener {
 	self, err := os.Executable()
 	if err != nil {
 		self = "ghsa-manager"
@@ -149,17 +151,38 @@ func openSession(repos gh.Repos, checkout string) func(context.Context, model.Ad
 	if claudeHome == "" {
 		claudeHome = filepath.Join(os.Getenv("HOME"), ".claude")
 	}
-	o := &session.Opener{
+	return &session.Opener{
 		Run: execRun, Upstream: repos.Upstream, Mirror: repos.Mirror, Checkout: checkout,
 		ClaudeHome: claudeHome, ClaudeConfigDir: configDir, Self: self,
 		Pane: os.Getenv("TMUX_PANE"), InTmux: os.Getenv("TMUX") != "",
 	}
+}
+
+// openSession opens an advisory's Claude session.
+func openSession(o *session.Opener) func(context.Context, model.Advisory, []model.Item) (string, error) {
 	return func(ctx context.Context, a model.Advisory, open []model.Item) (string, error) {
-		if _, err := exec.LookPath(session.ClaudeCmd); err != nil {
-			return "", errors.New("claude isn't on PATH: install Claude Code to open a session")
+		if err := claudeOnPath(); err != nil {
+			return "", err
 		}
 		return o.Open(ctx, a, open)
 	}
+}
+
+// openReleaseSession opens the release set's Claude session.
+func openReleaseSession(o *session.Opener) func(context.Context, []model.Advisory) (string, error) {
+	return func(ctx context.Context, set []model.Advisory) (string, error) {
+		if err := claudeOnPath(); err != nil {
+			return "", err
+		}
+		return o.OpenRelease(ctx, set)
+	}
+}
+
+func claudeOnPath() error {
+	if _, err := exec.LookPath(session.ClaudeCmd); err != nil {
+		return errors.New("claude isn't on PATH: install Claude Code to open a session")
+	}
+	return nil
 }
 
 // execRun runs a command in dir and returns its stdout. Its error carries the

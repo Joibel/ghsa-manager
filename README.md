@@ -47,11 +47,14 @@ Two optional keys:
 ```
 ghsa-manager            # the TUI
 ghsa-manager status     # print once and exit
+ghsa-manager rehearse   # rehearse the release set's merge and print the result
 ```
 
 Keys: `c` mark for CI · `u` unmark · `t`/`b` send to the top or bottom of the
 queue · `x` clear stuck runs · `R` post the current CI results now (no re-run) · `l` open the release checklist · `a` open the advisory's Claude session · `enter` open the advisory · `p` open the PR ·
-`f` make a fork · `r` refresh · `q` quit.
+`f` make a fork · `s` add to or remove from the release set · `J`/`K` move
+down or up in the set · `S` cycle the sort · `M` rehearse the set's merge ·
+`A` open the release set's Claude session · `r` refresh · `q` quit.
 
 On the checklist screen: `space` ticks or unticks the item under the cursor (on
 a missing branch, or an item that isn't set, it waives it) · `C` requests a CVE,
@@ -68,6 +71,41 @@ after you agree in the chat; it can request a CVE with
 `ghsa-manager request-cve --upstream <upstream> --mirror <mirror> <GHSA>`
 (the TUI's own repositories), and must never comment on, publish or change
 the state of the advisory.
+
+## The release set
+
+The release set is the advisories you plan to merge in the next release, in
+merge order. `s` adds the advisory under the cursor to the end of the set or
+takes it out, and `J`/`K` move it down or up. The set shows first, under its
+own heading, and the other drafts follow in the order `S` picks: by advisory,
+by the age of their oldest fix PR, or grouped by contributor. `status` prints
+the set the same way. Advisories that are no longer drafts leave the set after
+a successful refresh.
+
+`M` rehearses the set's merge: it merges each advisory's fix PRs, in set order,
+onto the upstream branches they target, and shows each one's result in the
+MERGE column: `clean`, `collides with N` (it merges on its own but not after
+the set's Nth entry), `conflicts with <branch>` (it doesn't merge into that
+upstream branch even on its own) or `nothing to merge`. Under a failed entry,
+the screen lists the conflicting paths per branch. `ghsa-manager rehearse` does
+the same from the command line and prints the result with the paths. It exits
+non-zero only when the rehearsal couldn't run, not when it finds collisions.
+
+The rehearsal never pushes anything and never touches the security checkout.
+It fetches upstream's branches and the forks' PR heads from github.com over
+HTTPS, with `gh` as git's credential helper (`gh auth git-credential`, passed
+on each git command, never written to a git config), into a private bare
+repository under the state directory
+(`~/.local/state/ghsa-manager/rehearsal/`, mode `0700`). The state file keeps
+only the result words and the SHAs merged; the conflicting paths are shown on
+the screen and in `rehearse`'s output only.
+
+`A` opens a Claude session about the release set, the same way `a` does for an
+advisory: a tmux window named `release-set`, in the security checkout, with no
+MCP servers. It starts knowing the set in order, by GHSA ID, links, forks and
+fix PRs, never titles or descriptions. It runs `ghsa-manager rehearse` for the
+current result, follows the advisory sessions' rules, and doesn't push to a
+fork's PR branch without your say-so in the chat.
 
 ## Development
 

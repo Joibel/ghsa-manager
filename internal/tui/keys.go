@@ -13,7 +13,7 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · enter open advisory · p open PR · f make fork · r refresh · q quit"
+const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · A Claude on set · enter open advisory · p open PR · f make fork · r refresh · q quit"
 
 func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch {
@@ -40,6 +40,8 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 		})
 	case "M":
 		return m.rehearseSet()
+	case "A":
+		return m.openReleaseSession()
 	default:
 		if sel, ok := m.selected(); ok {
 			return m.action(msg.String(), sel)
@@ -118,6 +120,28 @@ func (m Model) openSession(a model.Advisory) tea.Cmd {
 		note, err := openSession(ctx, a, open)
 		if err != nil {
 			return noteMsg(fmt.Sprintf("couldn't open a Claude session for %s: %v", a.ID, err))
+		}
+		return noteMsg(note)
+	}
+}
+
+// openReleaseSession opens the release set's Claude session, off the Bubble Tea
+// loop, given the set's advisories in order. With an empty set, it notes so
+// and opens nothing.
+func (m Model) openReleaseSession() (Model, tea.Cmd) {
+	s := m.loadState()
+	set := releaseset.Arrange(m.snap.Advisories, s.Set, releaseset.Sort(s.Sort)).Set
+	if len(set) == 0 {
+		m.note("the release set is empty")
+		return m, nil
+	}
+	openRelease := m.deps.OpenReleaseSession
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		defer cancel()
+		note, err := openRelease(ctx, set)
+		if err != nil {
+			return noteMsg("couldn't open a Claude session for the release set: " + err.Error())
 		}
 		return noteMsg(note)
 	}

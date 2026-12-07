@@ -21,5 +21,6 @@ Everything this tool touches is embargoed security work.
 - Read the token from `gh auth token` only. Never read `GITHUB_TOKEN`/`GH_TOKEN` or add a token flag.
 - Never log advisory titles or details anywhere except the screen.
 - Local state lives in `$XDG_STATE_HOME/ghsa-manager/` (dir `0700`, files `0600`).
+- The merge rehearsal fetches from github.com over HTTPS with `gh auth git-credential` as git's credential helper, passed per command; never write it to a git config.
 - CI runs through the shared `ghsa-ci.sh` from the mirror's `mirror-sync` branch,
   fetched live. Don't vendor or pin it; improve the shared script instead.

@@ -50,6 +50,9 @@ type Deps struct {
 	// OpenSession opens the advisory's Claude session in tmux, given its open
 	// checklist items, and returns a line saying what it did.
 	OpenSession func(ctx context.Context, a model.Advisory, open []model.Item) (string, error)
+	// OpenReleaseSession opens the release set's Claude session in tmux, given
+	// the set's advisories in order, and returns a line saying what it did.
+	OpenReleaseSession func(ctx context.Context, set []model.Advisory) (string, error)
 	// Rehearse merges the release set's advisories, in order, in the private
 	// rehearsal repository and reports how each fared.
 	Rehearse  func(ctx context.Context, set []model.Advisory) (rehearse.Report, error)

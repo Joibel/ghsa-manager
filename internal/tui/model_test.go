@@ -80,8 +80,10 @@ type fakes struct {
 	reruns      []int64
 	cves        []string
 	sessions    []session
-	inFlight    int
-	lockedInRep bool
+	// releaseSessions are the set IDs each OpenReleaseSession call was given.
+	releaseSessions [][]string
+	inFlight        int
+	lockedInRep     bool
 }
 
 // session is one OpenSession call.
@@ -129,12 +131,12 @@ func newModel(t *testing.T, f *fakes) Model {
 			}
 			return "Started Claude on " + a.ID, nil
 		},
+		OpenReleaseSession: func(_ context.Context, set []model.Advisory) (string, error) {
+			f.releaseSessions = append(f.releaseSessions, ids(set))
+			return "Started Claude on release-set", nil
+		},
 		Rehearse: func(_ context.Context, set []model.Advisory) (rehearse.Report, error) {
-			ids := make([]string, 0, len(set))
-			for _, a := range set {
-				ids = append(ids, a.ID)
-			}
-			f.rehearsals = append(f.rehearsals, ids)
+			f.rehearsals = append(f.rehearsals, ids(set))
 			return f.rehearseRep, f.rehearseErr
 		},
 		StatePath: f.statePath,
@@ -142,6 +144,15 @@ func newModel(t *testing.T, f *fakes) Model {
 		Supported: 2,
 		Now:       now,
 	})
+}
+
+// ids are the advisories' GHSA IDs, in order.
+func ids(advs []model.Advisory) []string {
+	out := make([]string, 0, len(advs))
+	for _, a := range advs {
+		out = append(out, a.ID)
+	}
+	return out
 }
 
 // load delivers a fetch result to the model, as Init's command would.
@@ -703,6 +714,32 @@ func TestRehearseKey(t *testing.T) {
 	assert.Equal(t, [][]string{{idD, idA}}, f.rehearsals, "the set's advisories, in set order")
 	assert.NotContains(t, m.View(), "rehearsing…")
 	assert.Equal(t, setReport().Record(), stateOf(t, m).Rehearsal)
+}
+
+func TestReleaseSessionKey(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	setState(t, m, []string{idD, idA}, "")
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	m = asModel(t, next)
+	assert.Nil(t, cmd, "before the first snapshot, the set has no advisories")
+	assert.Contains(t, m.View(), "the release set is empty")
+
+	m = load(t, m, f)
+	setState(t, m, nil, "")
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	m = asModel(t, next)
+	assert.Nil(t, cmd)
+	assert.Contains(t, m.View(), "the release set is empty")
+	assert.Empty(t, f.releaseSessions)
+
+	setState(t, m, []string{idD, idA}, "")
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	require.NotNil(t, cmd)
+	next, _ = asModel(t, next).Update(cmd())
+	m = asModel(t, next)
+	assert.Equal(t, [][]string{{idD, idA}}, f.releaseSessions, "the set's advisories, in set order")
+	assert.Contains(t, m.View(), "Started Claude on release-set")
 }
 
 func TestRehearseFails(t *testing.T) {
