@@ -6,12 +6,23 @@ import (
 	"strings"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
+	"github.com/Joibel/ghsa-manager/internal/releaseset"
 	"github.com/Joibel/ghsa-manager/internal/source"
 )
 
+// The release set's rows are today's advisory row with the set position before
+// it and the MERGE cell after REL. The TUI reuses these.
 const (
 	advisoryRow = " %-2s %-20s %-14s %-4s %s"
-	prRow       = "%45s%-12s #%-3d %-15s %-30s %s"
+	// MergeWidth fits the longest result word, "conflicts with release-4.10".
+	MergeWidth = 27
+	// setRow is advisoryRow with POS first and MERGE after REL.
+	setRow = " %-2s" + " %-2s %-20s %-14s %-4s %-*s %s"
+	// prIndent puts a PR row's BRANCH under the fork cell of an advisory row;
+	// a set row's fork cell is setExtra columns further right.
+	prIndent = 45
+	setExtra = 3 + MergeWidth + 1
+	prRow    = "%-12s #%-3d %-15s %-30s %s"
 )
 
 // QueueLabel is an advisory's queue cell: its 1-based position, or "·".
@@ -24,24 +35,65 @@ func QueueLabel(id string, queue []string) string {
 	return "·"
 }
 
-// Plain writes the snapshot as layout A, without colour.
-func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]model.Checklist) error {
+// MergeText is an advisory's MERGE cell: its recorded result word, or "–".
+// The word is shown even when the record is out of date; the set header says so.
+func MergeText(r *model.Rehearsal, ghsa string) string {
+	if r != nil {
+		if w, ok := r.Results[ghsa]; ok {
+			return w
+		}
+	}
+	return "–"
+}
+
+// SetHeader is the release set's heading line.
+func SetHeader(n int, r *model.Rehearsal, f model.Freshness, moved bool) string {
+	s := fmt.Sprintf("RELEASE SET · %d picked · rehearsal ", n)
+	switch f {
+	case model.NotRun:
+		s += "not run"
+	case model.Current:
+		s += r.At.Format("15:04") + " (current)"
+	case model.OutOfDate:
+		s += r.At.Format("15:04") + " (out of date)"
+	}
+	if moved {
+		s += " · upstream moved"
+	}
+	return s
+}
+
+// OthersHeader is the heading of the drafts not in the set.
+func OthersHeader(n int) string {
+	return fmt.Sprintf("OTHER DRAFTS · %d", n)
+}
+
+// Plain writes the snapshot as layout A, without colour. With a non-empty set
+// the set comes first, in set order, with its rehearsal; the other drafts
+// follow in advisory order.
+func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]model.Checklist,
+	set []string, reh *model.Rehearsal) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, advisoryRow+"%-12s %-4s %-15s %-30s %s\n", "Q", "GHSA", "STATE", "REL", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
-	for _, a := range snap.Advisories {
-		q := QueueLabel(a.ID, queue)
-		fork := ForkText(a)
-		if q != "·" && len(a.PRs) > 1 && a.MainNotGreen() {
-			fork += "  ⚠ main not green"
+	layout := releaseset.Arrange(snap.Advisories, set, releaseset.ByAdvisory)
+	if len(layout.Set) == 0 {
+		writeHeader(&b, false)
+		for _, a := range snap.Advisories {
+			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
-		line := strings.TrimRight(fmt.Sprintf(advisoryRow, q, a.ID, StatusText(a, lists[a.ID]), CountText(lists[a.ID]), fork), " ")
-		if a.Summary != "" {
-			line += "  " + Truncate(a.Summary, DefaultTitleWidth)
+	} else {
+		fmt.Fprintln(&b, SetHeader(len(layout.Set), reh, reh.Freshness(set, snap.Advisories), reh.UpstreamMoved(snap.UpstreamTips)))
+		writeHeader(&b, true)
+		for i, a := range layout.Set {
+			writeAdvisory(&b, snap, a, queue, lists[a.ID], &setCells{pos: i + 1, merge: MergeText(reh, a.ID)})
 		}
-		b.WriteString(line + "\n")
-		for _, p := range a.PRs {
-			line := fmt.Sprintf(prRow, "", p.Base, p.Number, Truncate(p.Author, 15), CIText(p, snap.FetchedAt), ReviewsText(p))
-			b.WriteString(strings.TrimRight(line, " ") + "\n")
+		var others []model.Advisory
+		for _, g := range layout.Others {
+			others = append(others, g.Advisories...)
+		}
+		fmt.Fprintln(&b, OthersHeader(len(others)))
+		writeHeader(&b, false)
+		for _, a := range others {
+			writeAdvisory(&b, snap, a, queue, lists[a.ID], nil)
 		}
 	}
 	if snap.Err != nil {
@@ -51,4 +103,45 @@ func Plain(w io.Writer, snap source.Snapshot, queue []string, lists map[string]m
 		return fmt.Errorf("writing status: %w", err)
 	}
 	return nil
+}
+
+// setCells are the extra cells of a release set row.
+type setCells struct {
+	merge string
+	pos   int
+}
+
+func writeHeader(b *strings.Builder, inSet bool) {
+	if inSet {
+		fmt.Fprintf(b, setRow+"%-12s %-4s %-15s %-30s %s\n", "#", "Q", "GHSA", "STATE", "REL", MergeWidth, "MERGE", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
+		return
+	}
+	fmt.Fprintf(b, advisoryRow+"%-12s %-4s %-15s %-30s %s\n", "Q", "GHSA", "STATE", "REL", "", "BRANCH", "PR", "AUTHOR", "CI", "REVIEWS")
+}
+
+// writeAdvisory writes an advisory's row and its PR rows. set is nil for a
+// draft outside the release set.
+func writeAdvisory(b *strings.Builder, snap source.Snapshot, a model.Advisory, queue []string, cl model.Checklist, set *setCells) {
+	q := QueueLabel(a.ID, queue)
+	fork := ForkText(a)
+	if q != "·" && len(a.PRs) > 1 && a.MainNotGreen() {
+		fork += "  ⚠ main not green"
+	}
+	var line string
+	indent := prIndent
+	if set != nil {
+		line = fmt.Sprintf(setRow, fmt.Sprint(set.pos), q, a.ID, StatusText(a, cl), CountText(cl), MergeWidth, set.merge, fork)
+		indent += setExtra
+	} else {
+		line = fmt.Sprintf(advisoryRow, q, a.ID, StatusText(a, cl), CountText(cl), fork)
+	}
+	line = strings.TrimRight(line, " ")
+	if a.Summary != "" {
+		line += "  " + Truncate(a.Summary, DefaultTitleWidth)
+	}
+	b.WriteString(line + "\n")
+	for _, p := range a.PRs {
+		row := strings.Repeat(" ", indent) + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, snap.FetchedAt), ReviewsText(p))
+		b.WriteString(strings.TrimRight(row, " ") + "\n")
+	}
 }

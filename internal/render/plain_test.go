@@ -2,8 +2,10 @@ package render
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,7 +43,7 @@ func snapshot() source.Snapshot {
 func TestPlain(t *testing.T) {
 	var buf bytes.Buffer
 	snap := snapshot()
-	require.NoError(t, Plain(&buf, snap, []string{"GHSA-dddd-eeee-ffff"}, Checklists(snap, nil, 2)))
+	require.NoError(t, Plain(&buf, snap, []string{"GHSA-dddd-eeee-ffff"}, Checklists(snap, nil, 2), nil, nil))
 	want := ` Q  GHSA                 STATE          REL  BRANCH       PR   AUTHOR          CI                             REVIEWS
  ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  fork ✓
                                              main         #1   mallory-fixer   ✓ green 2h ago                 alice approved (stale)
@@ -68,10 +70,68 @@ func TestPlainChecklist(t *testing.T) {
 	snap.Advisories[1].CVEID = "CVE-2026-1"
 	snap.Advisories[0].CVEID = "CVE-2026-2"
 	var buf bytes.Buffer
-	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2)))
+	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2), nil, nil))
 	out := buf.String()
 	assert.Contains(t, out, "checklist 1/6")
 	assert.Contains(t, out, "needs CI")
 	assert.Regexp(t, `GHSA-aaaa-bbbb-cccc  needs CI +1/6`, out)
 	assert.Regexp(t, `GHSA-dddd-eeee-ffff  checklist 1/6 +1/6`, out)
+}
+
+func TestSetHeader(t *testing.T) {
+	r := &model.Rehearsal{At: time.Date(2026, 12, 4, 11, 42, 0, 0, time.UTC)}
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (current)", SetHeader(3, r, model.Current, false))
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal 11:42 (out of date)", SetHeader(3, r, model.OutOfDate, false))
+	assert.Equal(t, "RELEASE SET · 3 picked · rehearsal not run", SetHeader(3, nil, model.NotRun, false))
+	assert.Equal(t, "RELEASE SET · 2 picked · rehearsal 11:42 (current) · upstream moved", SetHeader(2, r, model.Current, true))
+	assert.Equal(t, "OTHER DRAFTS · 23", OthersHeader(23))
+}
+
+func TestMergeText(t *testing.T) {
+	r := &model.Rehearsal{Results: map[string]string{"GHSA-a": "clean"}}
+	assert.Equal(t, "clean", MergeText(r, "GHSA-a"))
+	assert.Equal(t, "–", MergeText(r, "GHSA-b"))
+	assert.Equal(t, "–", MergeText(nil, "GHSA-a"))
+}
+
+func TestPlainReleaseSet(t *testing.T) {
+	snap := snapshot()
+	snap.UpstreamTips = map[string]string{"main": "m2"}
+	set := []string{"GHSA-gggg-hhhh-iiii", "GHSA-aaaa-bbbb-cccc"}
+	reh := &model.Rehearsal{
+		At:    time.Date(2026, 12, 4, 11, 42, 0, 0, time.UTC),
+		Order: set,
+		Heads: map[string]string{
+			model.HeadKey("GHSA-aaaa-bbbb-cccc", 1): h1, model.HeadKey("GHSA-aaaa-bbbb-cccc", 2): h1,
+		},
+		Bases:   map[string]string{"main": "m1"},
+		Results: map[string]string{"GHSA-gggg-hhhh-iiii": "nothing to merge", "GHSA-aaaa-bbbb-cccc": "conflicts with release-4.10"},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2), set, reh))
+	out := buf.String()
+	lines := strings.Split(out, "\n")
+	assert.Equal(t, "RELEASE SET · 2 picked · rehearsal 11:42 (current) · upstream moved", lines[0])
+	assert.Regexp(t, `^ 1  ·  GHSA-gggg-hhhh-iiii  no fork +0/6 +nothing to merge$`, lines[2])
+	assert.Regexp(t, `^ 2  ·  GHSA-aaaa-bbbb-cccc  needs CI +0/6 +conflicts with release-4.10 +fork ✓$`, lines[3])
+	assert.Regexp(t, `^ +main +#1 +mallory-fixer`, lines[4])
+	assert.Regexp(t, `^ +release-4.1 +#2`, lines[5])
+	assert.Equal(t, "OTHER DRAFTS · 1", lines[6])
+	assert.Contains(t, lines[8], "GHSA-dddd-eeee-ffff")
+}
+
+func TestPlainReleaseSetColumns(t *testing.T) {
+	snap := snapshot()
+	set := []string{"GHSA-aaaa-bbbb-cccc"}
+	reh := &model.Rehearsal{Results: map[string]string{"GHSA-aaaa-bbbb-cccc": "conflicts with release-4.10"}}
+	var buf bytes.Buffer
+	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2), set, reh))
+	lines := strings.Split(buf.String(), "\n")
+	// The fork cell and the PR rows' BRANCH column start in the same place.
+	col := func(line, sub string) int {
+		before, _, found := strings.Cut(line, sub)
+		require.True(t, found)
+		return utf8.RuneCountInString(before)
+	}
+	assert.Equal(t, col(lines[2], "fork ✓"), col(lines[3], "main"))
 }
