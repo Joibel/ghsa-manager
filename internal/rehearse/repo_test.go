@@ -48,6 +48,17 @@ func TestOpenCreatesPrivateBareRepo(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), d)
 	}
 
+	for _, d := range []string{"objects", "refs"} {
+		info, statErr := os.Stat(filepath.Join(dir, d))
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), d)
+	}
+	for _, name := range []string{"config", "HEAD"} {
+		info, statErr := os.Stat(filepath.Join(dir, name))
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), name)
+	}
+
 	// A second Open reuses the repository: what was fetched is still there.
 	f := newFixture(t)
 	r.URL = f.url
@@ -56,6 +67,41 @@ func TestOpenCreatesPrivateBareRepo(t *testing.T) {
 	require.NoError(t, err)
 	_, err = again.RevParse(t.Context(), "refs/upstream/main")
 	require.NoError(t, err)
+
+	// What the fetch wrote is private too.
+	require.NoError(t, filepath.WalkDir(dir, func(path string, _ os.DirEntry, walkErr error) error {
+		require.NoError(t, walkErr)
+		info, statErr := os.Lstat(path)
+		require.NoError(t, statErr)
+		assert.Zero(t, info.Mode().Perm()&0o077, "%s is %v", path, info.Mode().Perm())
+		return nil
+	}))
+}
+
+func TestGitNeverPrompts(t *testing.T) {
+	// gh's helper finds nothing; an askpass program would leave a marker.
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "asked")
+	writeScript(t, filepath.Join(bin, "gh"), "#!/usr/bin/env bash\nexit 0\n")
+	askpass := filepath.Join(bin, "askpass")
+	writeScript(t, askpass, "#!/usr/bin/env bash\ntouch "+marker+"\necho secret\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SSH_ASKPASS", askpass)
+	t.Setenv("SSH_ASKPASS_REQUIRE", "force")
+	t.Setenv("GIT_ASKPASS", askpass)
+	t.Setenv("DISPLAY", ":0")
+
+	r := &Repo{Dir: t.TempDir()}
+	cmd := r.git(t.Context(), "credential", "fill")
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=example.invalid\n\n")
+	_, err := run(cmd)
+	assert.NoFileExists(t, marker, "git ran an askpass program")
+	assert.Error(t, err, "git found a credential")
+}
+
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o700)) //nolint:gosec // a test script must be executable
 }
 
 func TestOpenTightensAnExistingDir(t *testing.T) {
@@ -153,6 +199,8 @@ func TestGitArgs(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'credential.helper'='store'")
 	t.Setenv("GH_TOKEN", "t1")
 	t.Setenv("GITHUB_TOKEN", "t2")
+	t.Setenv("GIT_ASKPASS", "/usr/bin/ksshaskpass")
+	t.Setenv("SSH_ASKPASS", "/usr/bin/ksshaskpass")
 	r := &Repo{Dir: "/r.git"}
 	cmd := r.git(t.Context(), "fetch", "x")
 
@@ -167,16 +215,25 @@ func TestGitArgs(t *testing.T) {
 	assert.Contains(t, cmd.Args, "user.name=ghsa-manager")
 	assert.Contains(t, cmd.Args, "user.email=ghsa-manager@localhost.invalid")
 
-	assert.Contains(t, cmd.Env, "GIT_TERMINAL_PROMPT=0")
-	assert.Contains(t, cmd.Env, "GIT_CONFIG_NOSYSTEM=1")
-	for _, kv := range cmd.Env {
-		for _, banned := range []string{"GIT_DIR=", "GIT_CONFIG_PARAMETERS=", "GH_TOKEN=", "GITHUB_TOKEN="} {
-			assert.False(t, strings.HasPrefix(kv, banned), kv)
-		}
-		if strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") {
-			assert.Equal(t, "GIT_CONFIG_GLOBAL=/dev/null", kv)
+	// Compare single variables, so a failure never prints the whole environment.
+	assert.Equal(t, []string{"0"}, envValues(cmd.Env, "GIT_TERMINAL_PROMPT"))
+	assert.Equal(t, []string{"1"}, envValues(cmd.Env, "GIT_CONFIG_NOSYSTEM"))
+	assert.Equal(t, []string{"/dev/null"}, envValues(cmd.Env, "GIT_CONFIG_GLOBAL"))
+	assert.Equal(t, []string{""}, envValues(cmd.Env, "GIT_ASKPASS"))
+	for _, name := range []string{"GIT_DIR", "GIT_CONFIG_PARAMETERS", "GH_TOKEN", "GITHUB_TOKEN", "SSH_ASKPASS"} {
+		assert.Empty(t, envValues(cmd.Env, name), name)
+	}
+}
+
+// envValues returns every value env gives name.
+func envValues(env []string, name string) []string {
+	var vals []string
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); k == name {
+			vals = append(vals, v)
 		}
 	}
+	return vals
 }
 
 // assertInOrder asserts want appears in args as a contiguous run.

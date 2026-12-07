@@ -41,7 +41,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	r := &Repo{Dir: dir, URL: func(repo string) string { return "https://github.com/" + repo + ".git" }}
 	_, err := os.Stat(filepath.Join(dir, "HEAD"))
 	if errors.Is(err, fs.ErrNotExist) {
-		_, err = run(r.git(ctx, "init", "--bare", "--quiet"))
+		_, err = run(r.git(ctx, "init", "--bare", "--quiet", "--shared=0600"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("opening rehearsal repository: %w", err)
@@ -89,7 +89,7 @@ func (r *Repo) Lock() (func() error, error) {
 
 // Fetch fetches refspecs from repo ("owner/repo").
 func (r *Repo) Fetch(ctx context.Context, repo string, refspecs ...string) error {
-	args := append([]string{"fetch", "--quiet", "--end-of-options", r.URL(repo)}, refspecs...)
+	args := append([]string{"fetch", "--quiet", "--no-write-fetch-head", "--end-of-options", r.URL(repo)}, refspecs...)
 	if _, err := run(r.git(ctx, args...)); err != nil {
 		return fmt.Errorf("fetching from %s: %w", repo, err)
 	}
@@ -154,7 +154,9 @@ func (r *Repo) git(ctx context.Context, args ...string) *exec.Cmd {
 		"-c", "user.email=ghsa-manager@localhost.invalid",
 	)
 	cmd := exec.CommandContext(ctx, "git", append(full, args...)...) //nolint:gosec // git with the tool's own refs, SHAs and GitHub repo names
-	cmd.Env = gitEnv("GIT_TERMINAL_PROMPT=0")
+	// An empty GIT_ASKPASS also stops git falling back to core.askPass or
+	// SSH_ASKPASS, which would open a password dialog on a desktop.
+	cmd.Env = gitEnv("GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
 	return cmd
 }
 
@@ -192,7 +194,7 @@ func dropEnv(name string) bool {
 	switch name {
 	case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-		"GIT_ASKPASS", "GH_TOKEN", "GITHUB_TOKEN":
+		"GIT_ASKPASS", "SSH_ASKPASS", "GH_TOKEN", "GITHUB_TOKEN":
 		return true
 	}
 	return strings.HasPrefix(name, "GIT_CONFIG")
