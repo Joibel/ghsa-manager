@@ -6,7 +6,9 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,6 +16,7 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/mirror"
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/queue"
+	"github.com/Joibel/ghsa-manager/internal/rehearse"
 	"github.com/Joibel/ghsa-manager/internal/releaseset"
 	"github.com/Joibel/ghsa-manager/internal/render"
 	"github.com/Joibel/ghsa-manager/internal/runner"
@@ -28,6 +31,8 @@ const (
 	runTimeout = 25 * time.Minute
 	// callTimeout bounds a single re-run or report call.
 	callTimeout = 2 * time.Minute
+	// rehearseTimeout bounds a merge rehearsal, which fetches every set PR.
+	rehearseTimeout = 15 * time.Minute
 )
 
 // Deps is everything the screen does outside itself. cmd wires the real
@@ -45,19 +50,25 @@ type Deps struct {
 	// OpenSession opens the advisory's Claude session in tmux, given its open
 	// checklist items, and returns a line saying what it did.
 	OpenSession func(ctx context.Context, a model.Advisory, open []model.Item) (string, error)
-	Open        func(url string) error
-	Now         func() time.Time
-	StatePath   string
-	Refresh     time.Duration
-	MaxRuns     int
+	// Rehearse merges the release set's advisories, in order, in the private
+	// rehearsal repository and reports how each fared.
+	Rehearse  func(ctx context.Context, set []model.Advisory) (rehearse.Report, error)
+	Open      func(url string) error
+	Now       func() time.Time
+	StatePath string
+	Refresh   time.Duration
+	MaxRuns   int
 	// Supported is how many supported release branches the checklist expects.
 	Supported int
 }
 
 // Model is the screen's state.
 type Model struct {
-	countedAt time.Time
-	snap      source.Snapshot
+	// lastReport is the last rehearsal run on this screen, with its conflict
+	// paths. It's kept in memory only: the state file gets its Record.
+	lastReport *rehearse.Report
+	countedAt  time.Time
+	snap       source.Snapshot
 	// running is the advisory whose start is in progress, if any. Only one runs
 	// at a time, so a YubiKey touch is never ambiguous.
 	running     string
@@ -81,6 +92,8 @@ type Model struct {
 	// confirmCVE is true while the checklist screen asks before requesting a
 	// CVE for listID.
 	confirmCVE bool
+	// rehearsing is true while a rehearsal runs.
+	rehearsing bool
 }
 
 // flight is a CI run re-run or adopted without ghsa-ci.sh.
@@ -105,6 +118,10 @@ type (
 		results   []runner.Result
 		flights   []flight
 	}
+	rehearseDoneMsg struct {
+		err error
+		rep rehearse.Report
+	}
 	noteMsg string
 	tickMsg time.Time
 )
@@ -119,6 +136,9 @@ const (
 	rowHeading
 	// rowColumns is a column heading line: text.
 	rowColumns
+	// rowConflict is one branch a set entry failed on and its conflicted
+	// paths, from the last rehearsal run on this screen: text.
+	rowConflict
 )
 
 // row is one screen line: an advisory, one of its fix PRs (pr >= 0), or a
@@ -196,6 +216,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case runDoneMsg:
 		return m.runDone(msg)
+	case rehearseDoneMsg:
+		return m.rehearseDone(msg), nil
 	case noteMsg:
 		m.note(string(msg))
 		return m, nil
@@ -432,6 +454,42 @@ func (m Model) runDone(msg runDoneMsg) (Model, tea.Cmd) {
 	return m, m.fetch()
 }
 
+// rehearseSet runs the release set's merge rehearsal off the Bubble Tea loop,
+// one at a time.
+func (m Model) rehearseSet() (Model, tea.Cmd) {
+	if m.rehearsing {
+		m.note("already rehearsing")
+		return m, nil
+	}
+	s := m.loadState()
+	set := releaseset.Arrange(m.snap.Advisories, s.Set, releaseset.Sort(s.Sort)).Set
+	if len(set) == 0 {
+		m.note("the release set is empty")
+		return m, nil
+	}
+	m.rehearsing = true
+	run := m.deps.Rehearse
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), rehearseTimeout)
+		defer cancel()
+		rep, err := run(ctx, set)
+		return rehearseDoneMsg{rep: rep, err: err}
+	}
+}
+
+// rehearseDone records a finished rehearsal's words, and keeps its conflict
+// paths for the screen. A failed rehearsal leaves the last record alone.
+func (m Model) rehearseDone(msg rehearseDoneMsg) Model {
+	m.rehearsing = false
+	if msg.err != nil {
+		m.note("couldn't rehearse the release set: " + msg.err.Error())
+		return m
+	}
+	m.lastReport = &msg.rep
+	m.updateState(func(s *state.State) error { s.Rehearsal = msg.rep.Record(); return nil })
+	return m
+}
+
 func (m Model) advisory(id string) (model.Advisory, bool) {
 	for _, a := range m.snap.Advisories {
 		if a.ID == id {
@@ -455,7 +513,7 @@ func (m Model) rows(s *state.State) []row {
 			row{kind: rowHeading, text: render.SetHeader(len(l.Set), reh, reh.Freshness(s.Set, m.snap.Advisories), reh.UpstreamMoved(m.snap.UpstreamTips))},
 			row{kind: rowColumns, text: render.ColumnHeader(true)})
 		for i, a := range l.Set {
-			rows = appendAdvisory(rows, a, i+1)
+			rows = appendAdvisory(rows, a, i+1, m.conflictRows(reh, a.ID))
 		}
 		n := 0
 		for _, g := range l.Others {
@@ -469,17 +527,38 @@ func (m Model) rows(s *state.State) []row {
 			rows = append(rows, row{kind: rowHeading, text: groupHeading(g)})
 		}
 		for _, a := range g.Advisories {
-			rows = appendAdvisory(rows, a, 0)
+			rows = appendAdvisory(rows, a, 0, nil)
 		}
 	}
 	return rows
 }
 
-// appendAdvisory appends a's row and its PR rows; pos is its set position, or 0.
-func appendAdvisory(rows []row, a model.Advisory, pos int) []row {
+// appendAdvisory appends a's row, its conflict lines and its PR rows; pos is
+// its set position, or 0.
+func appendAdvisory(rows []row, a model.Advisory, pos int, conflicts []row) []row {
 	rows = append(rows, row{adv: a, pr: -1, pos: pos})
+	rows = append(rows, conflicts...)
 	for i := range a.PRs {
 		rows = append(rows, row{adv: a, pr: i, pos: pos, kind: rowPR})
+	}
+	return rows
+}
+
+// conflictRows are a set entry's conflict lines, one per branch it failed on,
+// from the rehearsal run on this screen. They show only while that rehearsal
+// is the recorded one: a record written elsewhere (by status) has no paths.
+func (m Model) conflictRows(rec *model.Rehearsal, ghsa string) []row {
+	if m.lastReport == nil || rec == nil || !m.lastReport.At.Equal(rec.At) {
+		return nil
+	}
+	i := slices.IndexFunc(m.lastReport.Outcomes, func(o rehearse.Outcome) bool { return o.GHSA == ghsa })
+	if i < 0 {
+		return nil
+	}
+	c := m.lastReport.Outcomes[i].Conflicts
+	rows := make([]row, 0, len(c))
+	for _, branch := range slices.Sorted(maps.Keys(c)) {
+		rows = append(rows, row{kind: rowConflict, text: branch + ": " + strings.Join(c[branch], ", ")})
 	}
 	return rows
 }

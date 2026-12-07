@@ -131,12 +131,26 @@ func (m Model) rowText(st styles, r row, s *state.State, queueIDs []string, cl m
 		return st.heading.Render(" " + r.text)
 	case rowColumns:
 		return st.header.Render(r.text)
+	case rowConflict: // under the set entry's MERGE cell
+		indent := strings.Index(render.ColumnHeader(true), "MERGE")
+		text := r.text
+		if m.width > 0 {
+			text = render.Truncate(text, m.width-indent)
+		}
+		return st.dim.Render(strings.Repeat(" ", indent) + text)
 	case rowPR:
 		p := r.adv.PRs[r.pr]
 		p.StartError = s.Failures[r.adv.ID][p.Number]
 		return render.PRLine(p, m.deps.Now(), r.pos > 0)
 	case rowAdvisory:
+		return m.advisoryText(st, r, s, queueIDs, cl)
 	}
+	return ""
+}
+
+// advisoryText is an advisory's row: its cells, the set's when it's in the
+// set, and its title.
+func (m Model) advisoryText(st styles, r row, s *state.State, queueIDs []string, cl model.Checklist) string {
 	a := r.adv
 	fork := render.ForkText(a)
 	if a.MainNotGreen() && cherryPicksBusy(a, s) {
@@ -206,6 +220,9 @@ func (m Model) footer(s *state.State) string {
 	line := fmt.Sprintf(" running %d/%d · queued %d", inFlight, m.deps.MaxRuns, queued)
 	if m.running != "" {
 		line += " · pushing " + m.running + " (touch YubiKey)"
+	}
+	if m.rehearsing {
+		line += " · rehearsing…"
 	}
 	if !m.snap.FetchedAt.IsZero() {
 		line += " · fetched " + m.snap.FetchedAt.Format("15:04")

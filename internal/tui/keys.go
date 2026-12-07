@@ -13,7 +13,7 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · enter open advisory · p open PR · f make fork · r refresh · q quit"
+const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · enter open advisory · p open PR · f make fork · r refresh · q quit"
 
 func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch {
@@ -38,6 +38,8 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 			s.Sort = string(releaseset.NextSort(releaseset.Sort(s.Sort)))
 			return nil
 		})
+	case "M":
+		return m.rehearseSet()
 	default:
 		if sel, ok := m.selected(); ok {
 			return m.action(msg.String(), sel)

@@ -19,6 +19,7 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/gh"
 	"github.com/Joibel/ghsa-manager/internal/mirror"
 	"github.com/Joibel/ghsa-manager/internal/model"
+	"github.com/Joibel/ghsa-manager/internal/rehearse"
 	"github.com/Joibel/ghsa-manager/internal/report"
 	"github.com/Joibel/ghsa-manager/internal/runner"
 	"github.com/Joibel/ghsa-manager/internal/session"
@@ -110,6 +111,9 @@ func deps(c *github.Client, cfg config.Config, maxRuns int, refresh time.Duratio
 			return cve.Request(ctx, c, repos.Upstream, statePath, ghsa, time.Now())
 		},
 		OpenSession: openSession(repos, cfg.Checkout),
+		Rehearse: func(ctx context.Context, set []model.Advisory) (rehearse.Report, error) {
+			return rehearseSet(ctx, repos.Upstream, set)
+		},
 		Open: func(url string) error {
 			if err := exec.Command("xdg-open", url).Start(); err != nil { //nolint:gosec,noctx // opens a GitHub URL in the browser; outlives the request
 				return fmt.Errorf("xdg-open: %w", err)
@@ -121,6 +125,16 @@ func deps(c *github.Client, cfg config.Config, maxRuns int, refresh time.Duratio
 		Supported: cfg.SupportedBranches,
 		Refresh:   refresh,
 	}
+}
+
+// rehearseSet merges the release set's advisories, in order, in upstream's
+// private rehearsal repository. It never touches the security checkout.
+func rehearseSet(ctx context.Context, upstream gh.Repo, set []model.Advisory) (rehearse.Report, error) {
+	repo, err := rehearse.Open(ctx, rehearse.RepoDir(upstream.String()))
+	if err != nil {
+		return rehearse.Report{}, err
+	}
+	return rehearse.Run(ctx, repo, upstream.String(), rehearse.Entries(set), time.Now())
 }
 
 // openSession opens an advisory's Claude session in tmux, in the security

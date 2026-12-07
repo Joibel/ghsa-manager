@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
+	"github.com/Joibel/ghsa-manager/internal/rehearse"
 	"github.com/Joibel/ghsa-manager/internal/runner"
 	"github.com/Joibel/ghsa-manager/internal/source"
 	"github.com/Joibel/ghsa-manager/internal/state"
@@ -61,6 +62,11 @@ func snapshot() source.Snapshot {
 }
 
 type fakes struct {
+	rehearseErr error
+	// rehearseRep is what Rehearse returns, with rehearseErr; rehearsals are
+	// the set IDs each call was given.
+	rehearseRep rehearse.Report
+	rehearsals  [][]string
 	statePath   string
 	runErr      error
 	cveErr      error
@@ -122,6 +128,14 @@ func newModel(t *testing.T, f *fakes) Model {
 				return "", f.sessionErr
 			}
 			return "Started Claude on " + a.ID, nil
+		},
+		Rehearse: func(_ context.Context, set []model.Advisory) (rehearse.Report, error) {
+			ids := make([]string, 0, len(set))
+			for _, a := range set {
+				ids = append(ids, a.ID)
+			}
+			f.rehearsals = append(f.rehearsals, ids)
+			return f.rehearseRep, f.rehearseErr
 		},
 		StatePath: f.statePath,
 		MaxRuns:   3,
@@ -634,4 +648,75 @@ func TestPruneOnlyOnGoodFetch(t *testing.T) {
 	m = load(t, m, f)
 	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
 	assert.Contains(t, m.View(), "GHSA-dddd-eeee-ffff left the release set: no longer a draft")
+}
+
+// setReport is a rehearsal of [idD, idA] in which idA collides with idD on
+// two branches. Its heads are the snapshot's, so its record is current.
+func setReport() rehearse.Report {
+	return rehearse.Report{
+		At:    now(),
+		Heads: map[string]string{idD + "#1": h1, idA + "#1": h1, idA + "#2": h1, idA + "#3": h1},
+		Bases: map[string]string{"main": "m1", "release-4.1": "r1", "release-4.0": "r0"},
+		Outcomes: []rehearse.Outcome{
+			{GHSA: idD, Kind: rehearse.Clean},
+			{GHSA: idA, Kind: rehearse.Collides, With: 1, Conflicts: map[string][]string{
+				"release-4.1": {"c.go"},
+				"main":        {"a.go", "b.go"},
+			}},
+		},
+	}
+}
+
+// pressM sends M and returns the model and the command it produced.
+func pressM(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
+	return asModel(t, next), cmd
+}
+
+// runRehearsal runs a rehearsal from the screen to the end.
+func runRehearsal(t *testing.T, m Model) Model {
+	t.Helper()
+	m, cmd := pressM(t, m)
+	require.NotNil(t, cmd)
+	next, _ := m.Update(cmd())
+	return asModel(t, next)
+}
+
+func TestRehearseKey(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "M")
+	assert.Contains(t, m.View(), "the release set is empty")
+	assert.Empty(t, f.rehearsals)
+
+	setState(t, m, []string{idD, idA}, "")
+	m, cmd := pressM(t, m)
+	require.NotNil(t, cmd)
+	assert.Contains(t, m.View(), "rehearsing…")
+	m, again := pressM(t, m)
+	assert.Nil(t, again)
+	assert.Contains(t, m.View(), "already rehearsing")
+
+	next, _ := m.Update(cmd())
+	m = asModel(t, next)
+	assert.Equal(t, [][]string{{idD, idA}}, f.rehearsals, "the set's advisories, in set order")
+	assert.NotContains(t, m.View(), "rehearsing…")
+	assert.Equal(t, setReport().Record(), stateOf(t, m).Rehearsal)
+}
+
+func TestRehearseFails(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3, rehearseErr: errors.New("fetching main: exit status 128")}
+	m := newModel(t, f)
+	prev := &model.Rehearsal{At: now().Add(-time.Hour), Order: []string{idA}, Results: map[string]string{idA: "clean"}}
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Set, s.Rehearsal = []string{idA}, prev
+		return nil
+	}))
+	m = load(t, m, f)
+	m = runRehearsal(t, m)
+	v := m.View()
+	assert.Contains(t, v, "fetching main: exit status 128")
+	assert.NotContains(t, v, "rehearsing…")
+	assert.Equal(t, prev, stateOf(t, m).Rehearsal)
 }

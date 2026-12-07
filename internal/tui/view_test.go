@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -147,4 +149,82 @@ func TestView_SetRows(t *testing.T) {
 	}
 	require.Greater(t, len(lines), len(want))
 	assert.Equal(t, want, lines[:len(want)])
+}
+
+// lineAfter is the view line that follows the one containing s.
+func lineAfter(t *testing.T, v, s string) string {
+	t.Helper()
+	lines := strings.Split(v, "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, s) })
+	require.GreaterOrEqual(t, i, 0, "no line contains %q", s)
+	require.Less(t, i+1, len(lines))
+	return lines[i+1]
+}
+
+func TestMergeColumn(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
+	m := newModel(t, f)
+	setState(t, m, []string{idD, idA}, "")
+	m = load(t, m, f)
+	m = runRehearsal(t, m)
+
+	v := m.View()
+	assert.Contains(t, v, " 1  ·  GHSA-dddd-eeee-ffff  needs CI       0/6  clean ")
+	assert.Contains(t, v, " 2  ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  collides with 1 ")
+	st := newStyles()
+	merge := strings.Repeat(" ", 48) // under the MERGE cell
+	assert.Equal(t, st.dim.Render(merge+"main: a.go, b.go"), lineAfter(t, v, idA),
+		"one line per failing branch, between the advisory and its PRs")
+	assert.Equal(t, st.dim.Render(merge+"release-4.1: c.go"), lineAfter(t, v, "main: a.go, b.go"))
+	assert.Contains(t, lineAfter(t, v, "release-4.1: c.go"), "main         #1   mallory-fixer")
+	assert.Contains(t, lineAfter(t, v, idD), "main         #1", "a clean entry has no conflict lines")
+
+	var conflicts []row
+	for _, r := range m.rows(stateOf(t, m)) {
+		if r.kind == rowConflict {
+			conflicts = append(conflicts, r)
+		}
+	}
+	require.Len(t, conflicts, 2)
+	for _, r := range conflicts {
+		assert.False(t, r.selectable())
+	}
+	m.selID, m.selPR = idA, -1
+	m = key(m, "down")
+	assert.Equal(t, 0, selectedRow(t, m).pr, "the cursor steps over the conflict lines")
+
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 100})
+	m = asModel(t, next)
+	assert.Equal(t, st.dim.Render(merge+"main: a.go,…"), lineAfter(t, m.View(), idA), "trimmed to the terminal width")
+
+	// A record written since (by the CLI) has the words but not the paths.
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Rehearsal.At = s.Rehearsal.At.Add(time.Minute)
+		return nil
+	}))
+	v = m.View()
+	assert.Contains(t, v, "collides with 1")
+	assert.NotContains(t, v, "a.go")
+	assert.NotContains(t, v, "c.go")
+}
+
+func TestSetHeaderFreshness(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3, rehearseRep: setReport()}
+	f.snap.UpstreamTips = map[string]string{"main": "m1", "release-4.1": "r1"}
+	m := newModel(t, f)
+	setState(t, m, []string{idD, idA}, "")
+	m = load(t, m, f)
+	m = runRehearsal(t, m)
+	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
+
+	f.snap = snapshot()
+	f.snap.UpstreamTips = map[string]string{"main": "m1", "release-4.1": "r1"}
+	f.snap.Advisories[0].PRs[1].HeadSHA = old // idA's release-4.1 PR got a new head
+	m = load(t, m, f)
+	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (out of date)\n")
+
+	f.snap = snapshot()
+	f.snap.UpstreamTips = map[string]string{"main": "m2", "release-4.1": "r1"}
+	m = load(t, m, f)
+	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current) · upstream moved\n")
 }
