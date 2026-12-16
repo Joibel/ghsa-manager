@@ -58,6 +58,10 @@ happened, then the footer shows the keys for the selected row and the keys for
 the whole screen. The arrow keys move, letters are for actions, `enter` opens
 the work and `b` the browser.
 
+A PR row says "queued for CI" while it waits its turn, and "CI started" from
+when ghsa-manager starts its CI until the run finishes and gets reported. Runs
+already started carry on if you unmark the advisory, and still get reported.
+
 While ghsa-ci.sh starts an advisory's CI, a box above the status line says so,
 with a clock: it pushes over SSH, so if your YubiKey is blinking, touch it.
 `esc` on the main screen cancels the start. PRs it had already started carry
@@ -65,7 +69,10 @@ on; the rest show "stopped from the screen" until you mark the advisory again.
 
 On an advisory or one of its PR rows: `enter` open the advisory's Claude
 session · `b` open the advisory, or the PR on a PR row, in the browser · `c`
-mark for CI, or unmark · `t`/`B` send to the top or bottom of the queue · `x`
+mark the advisory for CI (its PRs that aren't green on their head, and aren't
+already running there), or, if it has PRs waiting to start, unmark those; on a
+PR row, that PR alone, even if it's green (to test it on a moved base, say),
+or unmark it · `t`/`B` send to the top or bottom of the queue · `x`
 clear stuck runs · `R` post the current CI results now (no re-run) · `l` open
 the release checklist · `p` add to or remove from the release set · `K`/`J`
 move up or down in the set · `f` make a fork.

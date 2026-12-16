@@ -22,7 +22,7 @@ import (
 // whole screen.
 const (
 	advisoryHelp = "enter Claude · b open advisory · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
-	prHelp       = "enter Claude · b open PR · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
+	prHelp       = "enter Claude · b open PR · c run CI on this PR, even if green, or unmark it · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
 	forkHelp     = " · f make fork"
 	screenHelp   = "↑↓ move · +/- more/fewer runs at once · S sort set · M rehearse merge · A Claude on set · r refresh · q quit"
 	// sectionsHelp replaces screenHelp's first key when there's more than one
@@ -118,6 +118,9 @@ func (m *Model) cancelStart() {
 func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 	switch k {
 	case "c":
+		if sel.kind == rowPR {
+			return m.togglePRMark(sel)
+		}
 		return m.toggleMark(sel)
 	case "t":
 		m.updateState(func(s *state.State) error { queue.ToTop(s, sel.adv.ID); return nil })
@@ -222,13 +225,14 @@ func (m *Model) releaseSet() []model.Advisory {
 	return set
 }
 
-// toggleMark queues the advisory's non-green PRs for CI, or takes it off the
-// queue if it's on it already.
+// toggleMark takes the advisory's PRs that haven't started off the queue, if
+// it has any; otherwise it queues its non-green PRs for CI, adding them to
+// its entry if it's waiting on runs it started.
 func (m Model) toggleMark(sel row) (Model, tea.Cmd) {
 	var marked, unmarked bool
 	if !m.updateState(func(s *state.State) error {
-		if slices.ContainsFunc(s.Queue, func(e state.QueueEntry) bool { return e.GHSA == sel.adv.ID }) {
-			queue.Unmark(s, sel.adv.ID)
+		if queue.Waiting(s, sel.adv.ID) {
+			queue.Unqueue(s, sel.adv.ID)
 			unmarked = true
 			return nil
 		}
@@ -242,11 +246,43 @@ func (m Model) toggleMark(sel row) (Model, tea.Cmd) {
 		m.note(sel.adv.ID + ": unmarked; runs already started carry on")
 		return m, nil
 	case !marked:
-		m.note(sel.adv.ID + ": nothing to run (every PR is green on its head)")
+		m.note(sel.adv.ID + ": nothing to run (every PR is green on its head, or already running)")
 		return m, nil
 	}
 	// Starts wait for a fresh in-flight count.
 	return m, m.fetch()
+}
+
+// togglePRMark queues the selected PR for CI, whatever its CI shows, or takes
+// it off the queue if it's waiting there.
+func (m Model) togglePRMark(sel row) (Model, tea.Cmd) {
+	ghsa, p := sel.adv.ID, sel.adv.PRs[sel.pr]
+	n := p.Number
+	var got queue.PRMark
+	var unmarked bool
+	if !m.updateState(func(s *state.State) error {
+		if queue.QueuedPR(s, ghsa, n) {
+			queue.UnmarkPR(s, ghsa, n)
+			unmarked = true
+			return nil
+		}
+		got = queue.MarkPR(s, ghsa, p)
+		return nil
+	}) {
+		return m, nil
+	}
+	pr := fmt.Sprintf("%s #%d", ghsa, n)
+	switch {
+	case unmarked:
+		m.note(pr + ": unmarked")
+	case got == queue.PRRunning:
+		m.note(pr + ": the run it started hasn't finished (x forgets it, if it's stuck)")
+	default:
+		m.note(pr + ": queued for CI")
+		// Starts wait for a fresh in-flight count.
+		return m, m.fetch()
+	}
+	return m, nil
 }
 
 // reportNow posts the advisory's current CI results without running anything,

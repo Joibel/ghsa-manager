@@ -488,7 +488,7 @@ func TestClearFlightsKey(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
 	require.NoError(t, state.Update(f.statePath, func(s *state.State) error {
-		s.InFlight = []state.Flight{{GHSA: idA, PR: 1, StartedAt: now()}}
+		s.InFlight = []state.Flight{{GHSA: idA, PR: 1, HeadSHA: h1, StartedAt: now()}}
 		return nil
 	}))
 	key(m, "x")
@@ -972,4 +972,90 @@ func TestTabMovesBetweenSections(t *testing.T) {
 	m = key(m, "shift+tab")
 	assert.Equal(t, "GHSA-gggg-hhhh-iiii", at(m), "wraps to the bottom")
 	assert.True(t, strings.HasPrefix(m.help()[1], "tab/↑↓ move · "))
+}
+
+// c on a PR row queues that PR alone, green or not, and again unmarks it.
+func TestMarkPR_QueuesThatPRAlone(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "down")
+	m = key(m, "down") // idA's release-4.1 PR, #2: green on its head
+	m = key(m, "c")
+	assert.Equal(t, []state.QueueEntry{{GHSA: idA, Pending: []int{2}}}, queueOf(t, m))
+	assert.Contains(t, screen(m), idA+" #2: queued for CI")
+
+	m = key(m, "down") // #3, never run
+	m = key(m, "c")
+	assert.Equal(t, []int{2, 3}, queueOf(t, m)[0].Pending)
+	m = key(m, "c")
+	assert.Equal(t, []int{2}, queueOf(t, m)[0].Pending, "c again unmarks only that PR")
+	assert.Contains(t, screen(m), idA+" #3: unmarked")
+
+	m = key(m, "up")
+	m = key(m, "c")
+	assert.Empty(t, queueOf(t, m), "with nothing left, the advisory leaves the queue")
+}
+
+// A PR the tool is running isn't queued again until its run finishes.
+func TestMarkPR_NotWhileItsRunRuns(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.InFlight = []state.Flight{{GHSA: idA, PR: 1, HeadSHA: h1, StartedAt: now()}}
+		return nil
+	}))
+	m = key(key(m, "down"), "c") // #1
+	assert.Empty(t, queueOf(t, m))
+	assert.Contains(t, screen(m), idA+" #1: the run it started hasn't finished")
+}
+
+// The start a PR row's c asks for runs ghsa-ci.sh on that PR, though it's green.
+func TestMarkPR_StartsThroughTheScript(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 0}
+	m := load(t, newModel(t, f), f)
+	m = key(key(key(m, "down"), "down"), "c") // #2, green
+	_, cmd := loadCmd(t, m, f)
+	runCmd(t, cmd)
+	assert.Equal(t, [][]int{{2}}, f.runs)
+}
+
+// The trap: c on an advisory waiting only on runs it started used to unmark
+// it, dropping the report. Now it queues the PRs that need CI, onto the same
+// entry; c unmarks only PRs still waiting to start.
+func TestMarkWhileWaitingOnRuns(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Queue = []state.QueueEntry{{GHSA: idA, Started: []int{1}}}
+		s.InFlight = []state.Flight{{GHSA: idA, PR: 1, HeadSHA: h1, StartedAt: now()}}
+		return nil
+	}))
+	m = key(m, "c")
+	assert.Equal(t, []state.QueueEntry{{GHSA: idA, Pending: []int{3}, Started: []int{1}}}, queueOf(t, m),
+		"#3 queued; #1 still runs on its head; #2 is green")
+
+	m = key(m, "c")
+	assert.Equal(t, []state.QueueEntry{{GHSA: idA, Started: []int{1}}}, queueOf(t, m),
+		"unmarking keeps the entry, to report #1")
+	assert.Contains(t, screen(m), idA+": unmarked; runs already started carry on")
+}
+
+// A PR row says when it's queued, or when the tool has started its CI.
+func TestPRRowsShowTheirQueueState(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
+		s.Queue = []state.QueueEntry{{GHSA: idA, Pending: []int{3}, Started: []int{1}}}
+		s.InFlight = []state.Flight{{GHSA: idA, PR: 1, HeadSHA: h1, StartedAt: now()}}
+		return nil
+	}))
+	v := screen(m)
+	assert.Contains(t, v, "\n                         CI started          main         #1 ")
+	assert.Contains(t, v, "\n                         queued for CI       release-4.0  #3 ")
+	assert.Contains(t, v, "\n                                             release-4.1  #2 ", "#2: neither")
+
+	setState(t, m, []string{idA}, "")
+	// In the set, it moves right with the STATE column, and the branch with
+	// the fork cell.
+	assert.Contains(t, screen(m), "\n"+strings.Repeat(" ", 28)+"queued for CI"+strings.Repeat(" ", 76-28-13)+"release-4.0  #3 ")
 }

@@ -183,7 +183,7 @@ func (m Model) rowText(st styles, r row, s *state.State, queueIDs []string, cl m
 	case rowPR:
 		p := r.adv.PRs[r.pr]
 		p.StartError = s.Failures[r.adv.ID][p.Number]
-		return render.PRLine(p, m.deps.Now(), r.pos > 0)
+		return render.PRLine(p, m.deps.Now(), r.pos > 0, prMark(st, s, r.adv.ID, p.Number))
 	case rowAdvisory:
 		return m.advisoryText(st, r, s, queueIDs, cl)
 	}
@@ -226,6 +226,22 @@ func (m Model) title(a model.Advisory, used int) string {
 		return ""
 	}
 	return "  " + render.Truncate(a.Summary, room)
+}
+
+// prMark is a PR row's note under the STATE column: "queued for CI" while
+// it waits in the queue, "CI started" while the tool waits on a run it started
+// for it. It comes padded to the column's width, or empty.
+func prMark(st styles, s *state.State, ghsa string, pr int) string {
+	cell := func(style lipgloss.Style, text string) string {
+		return style.Render(fmt.Sprintf("%-*s", render.StateWidth, text))
+	}
+	switch {
+	case queue.QueuedPR(s, ghsa, pr):
+		return cell(st.warn, "queued for CI")
+	case slices.ContainsFunc(s.InFlight, func(f state.Flight) bool { return f.GHSA == ghsa && f.PR == pr }):
+		return cell(st.accent, "CI started")
+	}
+	return ""
 }
 
 // cherryPicksBusy reports whether any non-main PR of the advisory is queued or

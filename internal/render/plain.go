@@ -25,6 +25,11 @@ const (
 	prIndent = 45
 	setExtra = 3 + MergeWidth + 1
 	prRow    = "%-12s #%-3d %-15s %-30s %s"
+	// stateCol is where an advisory row's STATE cell starts, StateWidth its
+	// width; a set row's is setStateExtra columns further right, after POS.
+	stateCol      = 25
+	StateWidth    = 14
+	setStateExtra = 3
 )
 
 // QueueLabel is an advisory's queue cell: its 1-based position, or "·".
@@ -145,12 +150,24 @@ func AdvisoryLine(q, id, status, rel, fork string, set *SetCells) string {
 }
 
 // PRLine is a fix PR's row, indented to sit under its advisory's fork cell.
-func PRLine(p model.FixPR, now time.Time, inSet bool) string {
-	indent := prIndent
+// mark, if any, sits under the advisory's STATE cell: the TUI says there
+// whether the PR is queued for CI, passing it already padded to StateWidth
+// and coloured.
+func PRLine(p model.FixPR, now time.Time, inSet bool, mark string) string {
+	state := stateCol
 	if inSet {
-		indent += setExtra
+		state += setStateExtra
 	}
-	return strings.Repeat(" ", indent) + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, now), ReviewsText(p))
+	lead := strings.Repeat(" ", state)
+	if mark != "" {
+		lead += mark + strings.Repeat(" ", prIndent-stateCol-StateWidth)
+	} else {
+		lead += strings.Repeat(" ", prIndent-stateCol)
+	}
+	if inSet {
+		lead += strings.Repeat(" ", setExtra-setStateExtra)
+	}
+	return lead + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, now), ReviewsText(p))
 }
 
 // writeAdvisory writes an advisory's row and its PR rows. set is nil for a
@@ -167,6 +184,6 @@ func writeAdvisory(b *strings.Builder, snap source.Snapshot, a model.Advisory, q
 	}
 	b.WriteString(line + "\n")
 	for _, p := range a.PRs {
-		b.WriteString(strings.TrimRight(PRLine(p, snap.FetchedAt, set != nil), " ") + "\n")
+		b.WriteString(strings.TrimRight(PRLine(p, snap.FetchedAt, set != nil, ""), " ") + "\n")
 	}
 }

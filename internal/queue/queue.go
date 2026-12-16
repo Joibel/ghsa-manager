@@ -24,15 +24,18 @@ func find(s *state.State, ghsa string) int {
 }
 
 // Mark queues the advisory's fix PRs that don't have a confirmed green run on
-// their current head, main first. It returns false if the advisory is already
-// queued or nothing needs running.
+// their current head, main first. It skips PRs already queued, and any the
+// tool's own run is still testing on its current head. An advisory already in
+// the queue (waiting on runs it started, say) gets the rest added to its
+// entry. It returns false if nothing needed queueing.
 func Mark(s *state.State, a model.Advisory) bool {
-	if find(s, a.ID) >= 0 {
-		return false
-	}
+	i := find(s, a.ID)
 	var pending []int
 	for _, p := range a.PRs { // the source orders PRs main first
-		if !p.GreenOnHead() {
+		switch {
+		case p.GreenOnHead(), running(s, a.ID, p):
+		case i >= 0 && slices.Contains(s.Queue[i].Pending, p.Number):
+		default:
 			pending = append(pending, p.Number)
 		}
 	}
@@ -40,13 +43,99 @@ func Mark(s *state.State, a model.Advisory) bool {
 		return false
 	}
 	delete(s.Failures, a.ID)
-	s.Queue = append(s.Queue, state.QueueEntry{GHSA: a.ID, Pending: pending})
+	if i < 0 {
+		s.Queue = append(s.Queue, state.QueueEntry{GHSA: a.ID, Pending: pending})
+	} else {
+		s.Queue[i].Pending = append(s.Queue[i].Pending, pending...)
+	}
 	return true
+}
+
+// running reports whether the tool's own run for p, on p's current head,
+// hasn't finished.
+func running(s *state.State, ghsa string, p model.FixPR) bool {
+	return slices.ContainsFunc(s.InFlight, func(f state.Flight) bool {
+		return f.GHSA == ghsa && f.PR == p.Number && f.HeadSHA == p.HeadSHA
+	})
+}
+
+// Waiting reports whether an advisory has PRs in the queue still to start.
+func Waiting(s *state.State, ghsa string) bool {
+	i := find(s, ghsa)
+	return i >= 0 && len(s.Queue[i].Pending) > 0
+}
+
+// Unqueue takes an advisory's PRs that haven't started off the queue. Its
+// entry stays while it has runs it started, so their results still get
+// reported.
+func Unqueue(s *state.State, ghsa string) {
+	if i := find(s, ghsa); i >= 0 {
+		s.Queue[i].Pending = nil
+		if len(s.Queue[i].Started) == 0 {
+			s.Queue = slices.Delete(s.Queue, i, i+1)
+		}
+	}
 }
 
 // Unmark removes an advisory from the queue. Runs already started carry on.
 func Unmark(s *state.State, ghsa string) {
 	if i := find(s, ghsa); i >= 0 {
+		s.Queue = slices.Delete(s.Queue, i, i+1)
+	}
+}
+
+// PRMark is what MarkPR did.
+type PRMark int
+
+const (
+	// PRQueued means the PR is now queued.
+	PRQueued PRMark = iota
+	// PRAlreadyQueued means it was queued already, so nothing changed.
+	PRAlreadyQueued
+	// PRRunning means the tool's own run for it, on its current head, hasn't
+	// finished, so it wasn't queued again.
+	PRRunning
+)
+
+// MarkPR queues one fix PR of an advisory, whatever its CI: chosen by hand, a
+// green PR runs again too (on a moved base, say). It joins the advisory's
+// entry, or starts one at the back of the queue, and clears its own last
+// failure. A PR the tool's own run is still testing on its current head isn't
+// queued again.
+func MarkPR(s *state.State, ghsa string, p model.FixPR) PRMark {
+	if running(s, ghsa, p) {
+		return PRRunning
+	}
+	pr := p.Number
+	i := find(s, ghsa)
+	if i < 0 {
+		s.Queue = append(s.Queue, state.QueueEntry{GHSA: ghsa})
+		i = len(s.Queue) - 1
+	}
+	if slices.Contains(s.Queue[i].Pending, pr) {
+		return PRAlreadyQueued
+	}
+	s.Queue[i].Pending = append(s.Queue[i].Pending, pr)
+	delete(s.Failures[ghsa], pr)
+	return PRQueued
+}
+
+// QueuedPR reports whether a fix PR is waiting in the queue.
+func QueuedPR(s *state.State, ghsa string, pr int) bool {
+	i := find(s, ghsa)
+	return i >= 0 && slices.Contains(s.Queue[i].Pending, pr)
+}
+
+// UnmarkPR takes one fix PR off the queue. Its advisory's entry goes too once
+// nothing is pending or started; with a PR started, it stays, to report.
+func UnmarkPR(s *state.State, ghsa string, pr int) {
+	i := find(s, ghsa)
+	if i < 0 {
+		return
+	}
+	e := &s.Queue[i]
+	e.Pending = slices.DeleteFunc(e.Pending, func(n int) bool { return n == pr })
+	if len(e.Pending) == 0 && len(e.Started) == 0 {
 		s.Queue = slices.Delete(s.Queue, i, i+1)
 	}
 }
@@ -203,7 +292,9 @@ func RecordFlight(s *state.State, ghsa string, pr int, branch, head, base string
 	ghsa = model.NormalizeID(ghsa)
 	if i := find(s, ghsa); i >= 0 {
 		s.Queue[i].Pending = slices.DeleteFunc(s.Queue[i].Pending, func(n int) bool { return n == pr })
-		s.Queue[i].Started = append(s.Queue[i].Started, pr)
+		if !slices.Contains(s.Queue[i].Started, pr) { // a PR run again starts once
+			s.Queue[i].Started = append(s.Queue[i].Started, pr)
+		}
 	}
 	s.Bases[branch] = model.RecordedBase{SHA: base, Since: startedAt, RunID: runID}
 	s.InFlight = append(s.InFlight, state.Flight{GHSA: ghsa, PR: pr, Branch: branch, HeadSHA: head, BaseSHA: base, StartedAt: startedAt})

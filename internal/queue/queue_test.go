@@ -223,3 +223,102 @@ func TestMark_ClearsOldFailures(t *testing.T) {
 	Mark(s, adv(a, redPR(1, "main")))
 	assert.Empty(t, s.Failures[a])
 }
+
+// MarkPR queues one PR whatever its CI: a new entry for an advisory not yet
+// queued, or one more pending PR on its entry.
+func TestMarkPR_QueuesOnePRWhateverItsCI(t *testing.T) {
+	s := newState()
+	assert.Equal(t, PRQueued, MarkPR(s, a, greenPR(2, "release-4.1")), "a green PR too")
+	assert.Equal(t, []state.QueueEntry{{GHSA: a, Pending: []int{2}}}, s.Queue)
+
+	Mark(s, adv(b, redPR(1, "main")))
+	assert.Equal(t, PRQueued, MarkPR(s, b, redPR(3, "release-4.0")))
+	assert.Equal(t, []int{1, 3}, s.Queue[1].Pending, "joins the advisory's entry")
+	assert.Equal(t, PRAlreadyQueued, MarkPR(s, b, redPR(3, "release-4.0")))
+	assert.Equal(t, []int{1, 3}, s.Queue[1].Pending)
+}
+
+func TestMarkPR_NotWhileRunning(t *testing.T) {
+	s := newState()
+	MarkPR(s, a, redPR(1, "main"))
+	RecordFlight(s, a, 1, "br1", head, "base1", t0, 0)
+	assert.Equal(t, PRRunning, MarkPR(s, a, redPR(1, "main")))
+	assert.Empty(t, s.Queue[0].Pending)
+
+	moved := redPR(1, "main")
+	moved.HeadSHA = "2222222222222222222222222222222222222222"
+	assert.Equal(t, PRQueued, MarkPR(s, a, moved), "a run on an older head doesn't count")
+}
+
+// A PR queued again after a run clears only its own failure, and is started
+// once in the record.
+func TestMarkPR_AgainAfterARun(t *testing.T) {
+	s := newState()
+	Mark(s, adv(a, redPR(1, "main"), redPR(2, "release-4.1")))
+	RecordFlight(s, a, 1, "br1", head, "base1", t0, 0)
+	RecordFailure(s, a, []int{2}, "SSH failed")
+	s.InFlight = nil // the run finished
+	RecordFailure(s, a, []int{1}, "old failure")
+
+	assert.Equal(t, PRQueued, MarkPR(s, a, redPR(1, "main")))
+	assert.NotContains(t, s.Failures[a], 1)
+	assert.Equal(t, "SSH failed", s.Failures[a][2], "the other PR's failure stays")
+	RecordFlight(s, a, 1, "br1", head, "base2", t0, 0)
+	assert.Equal(t, []int{1}, s.Queue[0].Started)
+}
+
+// UnmarkPR takes one PR off the queue; an entry left with nothing pending or
+// started goes too.
+func TestUnmarkPR(t *testing.T) {
+	s := newState()
+	Mark(s, adv(a, redPR(1, "main"), redPR(2, "release-4.1")))
+	UnmarkPR(s, a, 2)
+	assert.Equal(t, []int{1}, s.Queue[0].Pending)
+	UnmarkPR(s, a, 1)
+	assert.Empty(t, s.Queue)
+
+	Mark(s, adv(a, redPR(1, "main"), redPR(2, "release-4.1")))
+	RecordFlight(s, a, 1, "br1", head, "base1", t0, 0)
+	UnmarkPR(s, a, 2)
+	require.Len(t, s.Queue, 1, "kept to report the PR that started")
+	assert.Empty(t, s.Queue[0].Pending)
+	UnmarkPR(s, b, 1) // not queued: no-op
+	assert.Len(t, s.Queue, 1)
+}
+
+// Marking an advisory that's waiting on runs it started adds its other PRs to
+// its entry, skipping one still running on its current head but not one whose
+// head has moved on since its run started.
+func TestMark_AddsToAnEntryWaitingOnRuns(t *testing.T) {
+	s := newState()
+	require.True(t, Mark(s, adv(a, redPR(1, "main"), redPR(2, "release-4.1"), redPR(3, "release-4.0"))))
+	for n := 1; n <= 3; n++ {
+		RecordFlight(s, a, n, "br", head, "base", t0, 0)
+	}
+	require.Empty(t, s.Queue[0].Pending)
+
+	moved := redPR(3, "release-4.0")
+	moved.HeadSHA = "2222222222222222222222222222222222222222"
+	assert.True(t, Mark(s, adv(a, redPR(1, "main"), greenPR(2, "release-4.1"), moved)))
+	require.Len(t, s.Queue, 1)
+	assert.Equal(t, []int{3}, s.Queue[0].Pending, "#1 still runs on its head; #2 is green")
+	assert.False(t, Mark(s, adv(a, redPR(1, "main"), greenPR(2, "release-4.1"), moved)), "nothing more to queue")
+}
+
+// Unqueue drops an advisory's waiting PRs, keeping its entry while it has
+// started runs to report.
+func TestUnqueue(t *testing.T) {
+	s := newState()
+	Mark(s, adv(a, redPR(1, "main"), redPR(2, "release-4.1")))
+	assert.True(t, Waiting(s, a))
+	RecordFlight(s, a, 1, "br", head, "base", t0, 0)
+	Unqueue(s, a)
+	require.Len(t, s.Queue, 1)
+	assert.Empty(t, s.Queue[0].Pending)
+	assert.Equal(t, []int{1}, s.Queue[0].Started)
+	assert.False(t, Waiting(s, a))
+
+	Mark(s, adv(b, redPR(1, "main")))
+	Unqueue(s, b)
+	assert.Equal(t, []string{a}, ids(s), "nothing started: the entry goes")
+}
