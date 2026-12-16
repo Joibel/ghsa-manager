@@ -187,11 +187,7 @@ func itemDetail(st styles, a model.Advisory, r model.ItemResult, c model.Checks)
 		}
 		return tickText(r, c), nil
 	case model.ItemCVSS:
-		value := a.CVSSVector
-		if a.CVSSScore > 0 {
-			value = fmt.Sprintf("%.1f %s", a.CVSSScore, value)
-		}
-		return valueDetail(value, r, c), nil
+		return valueDetail(cvssValue(a, r), r, c), nil
 	case model.ItemCVE:
 		switch {
 		case a.CVEID != "":
@@ -220,6 +216,19 @@ func itemDetail(st styles, a model.Advisory, r model.ItemResult, c model.Checks)
 		return detail, more
 	}
 	return "", nil
+}
+
+// cvssValue is the cvss item's value: the score and vector, and a note when
+// the vector isn't the CVSS 4.0 Alan wants and he hasn't ticked it.
+func cvssValue(a model.Advisory, r model.ItemResult) string {
+	value := a.CVSSVector
+	if a.CVSSScore > 0 {
+		value = fmt.Sprintf("%.1f %s", a.CVSSScore, value)
+	}
+	if r.Note == model.NoteNotCVSS4 {
+		value += " · " + r.Note
+	}
+	return value
 }
 
 // branchesSummary is the branches item's detail: each expected branch's PR or

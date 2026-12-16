@@ -180,6 +180,46 @@ func tickAt(c *Checks, a Advisory, it Item) {
 	c.Toggle(a, releases(), 2, it, "", now)
 }
 
+func TestCVSSWantsV4(t *testing.T) {
+	const v3, v4 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+	cvss := func(a Advisory, c Checks) ItemResult { return result(t, Evaluate(a, nil, 2, c), ItemCVSS) }
+
+	t.Run("an unticked vector that isn't 4.0 is noted", func(t *testing.T) {
+		r := cvss(Advisory{CVSSVector: v3}, Checks{})
+		assert.Equal(t, ItemOpen, r.State)
+		assert.Equal(t, NoteNotCVSS4, r.Note)
+	})
+
+	t.Run("a 4.0 vector isn't", func(t *testing.T) {
+		assert.Empty(t, cvss(Advisory{CVSSVector: v4}, Checks{}).Note)
+	})
+
+	t.Run("an unset one is only not set", func(t *testing.T) {
+		assert.Equal(t, "not set", cvss(Advisory{}, Checks{}).Note)
+	})
+
+	t.Run("ticking it is Alan deciding otherwise", func(t *testing.T) {
+		a := Advisory{CVSSVector: v3}
+		var c Checks
+		tickAt(&c, a, ItemCVSS)
+		r := cvss(a, c)
+		assert.Equal(t, ItemDone, r.State)
+		assert.Empty(t, r.Note)
+	})
+
+	t.Run("a stale tick doesn't cover a new vector", func(t *testing.T) {
+		a := Advisory{CVSSVector: v3}
+		var c Checks
+		tickAt(&c, a, ItemCVSS)
+		a.CVSSVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"
+		r := cvss(a, c)
+		assert.Equal(t, ItemStale, r.State)
+		assert.Equal(t, NoteNotCVSS4, r.Note)
+		a.CVSSVector = v4
+		assert.Empty(t, cvss(a, c).Note)
+	})
+}
+
 func TestTickStale(t *testing.T) {
 	t.Run("cvss vector changes", func(t *testing.T) {
 		a := Advisory{CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}

@@ -60,7 +60,7 @@ type BranchLine struct {
 // ItemResult is one evaluated checklist item.
 type ItemResult struct {
 	Item     Item
-	Note     string          // e.g. "can't read affected versions", "not set"
+	Note     string          // e.g. "can't read affected versions", "not set", NoteNotCVSS4
 	Branches []BranchLine    // ItemBranches only: expected branches, then unexpected ones with a PR
 	Expected map[string]bool // ItemBranches only
 	Hints    []Credit        // ItemCredits only: suggested, missing credits
@@ -99,6 +99,13 @@ func (a Advisory) StatusWith(cl Checklist) Status {
 }
 
 const mainBranch = "main"
+
+// NoteNotCVSS4 is the cvss item's note while its vector is set, isn't CVSS 4.0
+// and isn't ticked. Alan wants 4.0 unless he has decided otherwise, and his
+// tick is that decision.
+const NoteNotCVSS4 = "not CVSS 4.0"
+
+const cvss4Prefix = "CVSS:4.0/"
 
 func branchWaiver(branch string) string { return "branch:" + branch }
 
@@ -221,13 +228,23 @@ func valueEmpty(a Advisory, it Item) bool {
 	return false
 }
 
+// notCVSS4 reports whether it is the cvss item and its vector is set but
+// isn't CVSS 4.0.
+func notCVSS4(a Advisory, it Item) bool {
+	return it == ItemCVSS && a.CVSSVector != "" && !strings.HasPrefix(a.CVSSVector, cvss4Prefix)
+}
+
 // valueResult evaluates description, cvss, versions or credits.
 func valueResult(a Advisory, it Item, c Checks) ItemResult {
 	res := ItemResult{Item: it}
 	if t, ok := c.Ticks[it]; ok {
 		res.State = ItemStale
-		if t.Hash == ValueHash(a, it) {
+		switch {
+		case t.Hash == ValueHash(a, it):
 			res.State = ItemDone
+		case notCVSS4(a, it):
+			// The tick was for another vector: it doesn't cover this one.
+			res.Note = NoteNotCVSS4
 		}
 		return res
 	}
@@ -235,8 +252,11 @@ func valueResult(a Advisory, it Item, c Checks) ItemResult {
 		res.State = ItemWaived
 		return res
 	}
-	if valueEmpty(a, it) {
+	switch {
+	case valueEmpty(a, it):
 		res.Note = "not set"
+	case notCVSS4(a, it):
+		res.Note = NoteNotCVSS4
 	}
 	return res
 }

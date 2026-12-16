@@ -88,6 +88,9 @@ func advisory() model.Advisory {
 
 var open = []model.Item{model.ItemCVSS, model.ItemCredits} //nolint:gochecknoglobals // test fixture
 
+// cvss4Rule is the rule both prompts carry: CVSS 4.0, unless Alan says otherwise.
+const cvss4Rule = "Score an advisory with CVSS 4.0 (a `CVSS:4.0/...` vector), unless Alan has decided otherwise"
+
 func TestOpenStarts(t *testing.T) {
 	f, o := setup(t)
 	msg, err := o.Open(context.Background(), advisory(), open)
@@ -266,6 +269,7 @@ func TestPrompt(t *testing.T) {
 		"'/usr/local/bin/ghsa-manager' request-cve --upstream argoproj/argo-workflows --mirror pipekit/argo-workflows-private-mirror " + ghsa,
 		"Never post comments on the advisory",
 		"never push to the public upstream",
+		cvss4Rule,
 	} {
 		assert.Contains(t, p, want)
 	}
@@ -347,6 +351,7 @@ func TestReleasePrompt(t *testing.T) {
 		"Never put advisory details anywhere outside",
 		"never push to the public upstream, argoproj/argo-workflows",
 		"Don't push to any fork's PR branch without Alan's say-so in this chat.",
+		cvss4Rule,
 		"The first rehearsal fetches upstream's whole history and can take several minutes, " +
 			"so run it with a long timeout (or ask Alan to press M in ghsa-manager first).",
 	} {

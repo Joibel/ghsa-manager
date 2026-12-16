@@ -226,6 +226,7 @@ func writeRules(b *strings.Builder, o *Opener, ghsa string) {
 	fmt.Fprintf(b, "Read the advisory with `gh api %s`.\n", api)
 	fmt.Fprintf(b, "Change it only with `gh api -X PATCH %s`, and only after Alan agrees in this chat.\n", api)
 	fmt.Fprintf(b, "Request a CVE only with `%s request-cve %s %s`.\n", shellJoin([]string{o.Self}), o.repoFlags(), ghsa)
+	b.WriteString("Score an advisory with CVSS 4.0 (a `CVSS:4.0/...` vector), unless Alan has decided otherwise.\n")
 	b.WriteString("Never post comments on the advisory (the reporter sees them and they can't be deleted), " +
 		"never publish the advisory, and never change its state.\n")
 	b.WriteString("Never put advisory details anywhere outside GitHub's private surfaces (the advisory and its " +

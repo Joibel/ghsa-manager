@@ -61,6 +61,9 @@ On the checklist screen: `space` ticks or unticks the item under the cursor (on
 a missing branch, or an item that isn't set, it waives it) · `C` requests a CVE,
 after a y/n · `a` opens the advisory's Claude session · `r` refresh · `esc` or `q` goes back.
 
+The checklist wants a CVSS 4.0 score. A vector of another version shows
+"not CVSS 4.0" until you tick it: ticking it says you've decided to keep it.
+
 `a` needs ghsa-manager running inside tmux, and `claude` on your PATH. It opens
 a tmux window named after the advisory's GHSA ID, running an interactive Claude
 Code session in the security checkout (`checkout` above), with no MCP servers.
@@ -68,7 +71,8 @@ Each advisory keeps one session: `a` again switches to its window, or resumes
 the session once the window is closed. The session starts knowing the
 advisory's ID, links, fork, fix PRs and open checklist items, never its title
 or description. It may read the advisory with `gh api`, and change it only
-after you agree in the chat; it can request a CVE with
+after you agree in the chat, scoring it with CVSS 4.0 unless you've decided
+otherwise; it can request a CVE with
 `ghsa-manager request-cve --upstream <upstream> --mirror <mirror> <GHSA>`
 (the TUI's own repositories), and must never comment on, publish or change
 the state of the advisory.

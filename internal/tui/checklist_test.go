@@ -88,7 +88,7 @@ func TestChecklistDetails(t *testing.T) {
 	assert.Contains(t, v, "main #1 ✓ · release-4.2 missing · release-4.1 #2 ✓ · release-4.0 #3 ✓")
 	assert.Contains(t, lineWith(t, v, "release-4.2  missing"), "✗")
 	assert.Contains(t, lineWith(t, v, "description"), "not ticked")
-	assert.Contains(t, lineWith(t, v, "cvss"), "6.5 "+cvssA)
+	assert.Contains(t, lineWith(t, v, "cvss"), "6.5 "+cvssA+" · not CVSS 4.0 · not ticked")
 	assert.Contains(t, lineWith(t, v, "cve"), "not requested")
 	assert.Contains(t, v, ">= 4.0.0, < 4.0.7 → 4.0.7")
 	assert.Contains(t, v, ">= 4.1.0, < 4.1.3 → 4.1.3")
@@ -206,6 +206,23 @@ func TestChecklistVanished(t *testing.T) {
 	m = load(t, m, f)
 	assert.Empty(t, m.listID)
 	assert.Contains(t, m.View(), idA+" is no longer a draft")
+}
+
+func TestChecklistCVSS4(t *testing.T) {
+	// A 4.0 vector isn't flagged.
+	const v4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+	snap := snapshot()
+	snap.Advisories[0].CVSSVector = v4
+	line := lineWith(t, openList(t, &fakes{snap: snap, inFlight: 3}).View(), "cvss")
+	assert.Contains(t, line, v4+" · not ticked")
+	assert.NotContains(t, line, "not CVSS 4.0")
+
+	// Ticking a vector that isn't 4.0 is Alan deciding otherwise.
+	m := openList(t, &fakes{snap: snapshot(), inFlight: 3})
+	m = key(cursorTo(t, m, model.ItemCVSS, ""), "space")
+	line = lineWith(t, m.View(), "cvss")
+	assert.Contains(t, line, cvssA+" · ticked")
+	assert.NotContains(t, line, "not CVSS 4.0")
 }
 
 func TestChecklistStale(t *testing.T) {

@@ -70,6 +70,9 @@ document still applies unless this one changes it.
    - **CVSS score:** the screen shows the vector and score once set, but it
      counts only when Alan ticks it. *(Alan: "usually they're not right at
      first")*
+     Alan wants a CVSS 4.0 score unless he has decided otherwise: a vector of
+     another version shows "not CVSS 4.0" until he ticks it, and his tick is
+     that decision. The Claude sessions' rules say the same. *(Alan)*
    - **CVE requested:** done when the advisory has a CVE ID, or once a request
      has been recorded. A request still waiting for an ID counts as done.
      *(Alan)*
@@ -89,7 +92,8 @@ document still applies unless this one changes it.
    item, showing what's done and the detail behind each item:
    - *PRs to branches:* each expected branch, with its PR number or "missing".
    - *Description:* who ticked it and when.
-   - *CVSS:* the vector and score, or "not set", and whether it's ticked.
+   - *CVSS:* the vector and score, or "not set", "not CVSS 4.0" for an
+     unticked vector of another version, and whether it's ticked.
    - *CVE:* the CVE ID, "requested <date>", or "not requested".
    - *Affected versions:* each vulnerable range and its patched version, and
      whether it's ticked.
