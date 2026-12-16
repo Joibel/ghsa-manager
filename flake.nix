@@ -37,7 +37,7 @@
           # the line below and runs scripts/go-toolchain-sync.sh, which
           # derives the src hash and go.mod's `go` directive from it. Don't
           # hand-edit the hash: run `make go-toolchain-sync`.
-          goVersion = "1.27.4"; # renovate: datasource=golang-version depName=go
+          goVersion = "1.27.5"; # renovate: datasource=golang-version depName=go
           # Override the nixpkgs Go matching our major.minor, not the default
           # `go`: nixpkgs' per-release patches only apply to their own source.
           goBase = unstable."go_${builtins.replaceStrings [ "." ] [ "_" ] (unstable.lib.versions.majorMinor goVersion)}";
@@ -47,7 +47,7 @@
               src = unstable.fetchurl {
                 url = "https://go.dev/dl/go${goVersion}.src.tar.gz";
                 # go-toolchain-sync: hash (derived from goVersion; do not hand-edit)
-                hash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
+                hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
               };
             }
           );
