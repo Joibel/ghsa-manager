@@ -61,8 +61,8 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	rows := m.rows(m.loadState())
 	full := strings.Count(m.View(), "\n") + 1
 	height := full - 2 // two rows don't fit
-	// Wide enough for the help to stay on one line.
-	next, _ := m.Update(tea.WindowSizeMsg{Width: lipgloss.Width(" " + help), Height: height})
+	// Wide enough for each help line to stay on one line.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: lipgloss.Width(" " + advisoryHelp + forkHelp), Height: height})
 	m = asModel(t, next)
 
 	v := m.View()
@@ -70,7 +70,7 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	assert.Contains(t, v, "AUTHOR", "the header stays")
 	assert.Contains(t, v, "running 3/3", "the footer stays")
 	assert.Contains(t, v, "↓ 3 more")
-	assert.NotContains(t, v, "↑")
+	assert.NotRegexp(t, `↑ \d+ more`, v)
 
 	for range rows {
 		m = key(m, "down")
@@ -81,7 +81,7 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	assert.Contains(t, v, rows[len(rows)-1].adv.ID, "the selected last row is in view")
 	assert.NotContains(t, v, rows[0].adv.ID, "the top rows have scrolled off")
 	assert.Contains(t, v, "↑ 3 more")
-	assert.NotContains(t, v, "↓")
+	assert.NotRegexp(t, `↓ \d+ more`, v)
 }
 
 func TestView_HelpWrapsToTheTerminal(t *testing.T) {
@@ -100,7 +100,7 @@ func TestView_HelpWrapsToTheTerminal(t *testing.T) {
 		assert.LessOrEqual(t, lipgloss.Width(line), 100, line)
 	}
 	assert.True(t, strings.HasSuffix(v, foot[len(foot)-1]), "the footer ends the screen")
-	for _, k := range strings.Split(help, " · ") {
+	for _, k := range strings.Split(strings.Join(m.help(), " · "), " · ") {
 		assert.True(t, slices.ContainsFunc(foot, func(l string) bool { return strings.Contains(l, k) }), "%q is on one footer line", k)
 		assert.Contains(t, v, k)
 	}
@@ -130,7 +130,8 @@ func TestScroll(t *testing.T) {
 
 // Review Focus #4: with an empty set the screen is what it was before the
 // release set existed. These lines were captured from the commit before it;
-// only the help line has changed since, to name the set's keys.
+// only the help lines have changed since, to name the set's keys and follow
+// the selection.
 func TestEmptySetLooksLikeToday(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
@@ -147,9 +148,9 @@ func TestEmptySetLooksLikeToday(t *testing.T) {
 		"",
 		" running 3/3 · queued 0 · fetched 14:00",
 	}
-	require.Len(t, lines, len(want)+1)
+	require.Len(t, lines, len(want)+2)
 	assert.Equal(t, want, lines[:len(want)])
-	assert.Equal(t, " "+help, lines[len(want)])
+	assert.Equal(t, []string{" " + advisoryHelp, " " + screenHelp}, lines[len(want):])
 	assert.NotContains(t, m.View(), "RELEASE SET")
 	assert.NotContains(t, m.View(), "OTHER DRAFTS")
 }

@@ -50,24 +50,34 @@ ghsa-manager status     # print once and exit
 ghsa-manager rehearse   # rehearse the release set's merge and print the result
 ```
 
-Keys: `c` mark for CI · `u` unmark · `t`/`b` send to the top or bottom of the
-queue · `+`/`-` raise or lower the cap on CI runs at once (from `--max-runs`,
-default 3; 0 pauses new starts) · `x` clear stuck runs · `R` post the current CI results now (no re-run) · `l` open the release checklist · `a` open the advisory's Claude session · `enter` open the advisory · `p` open the PR ·
-`f` make a fork · `s` add to or remove from the release set · `J`/`K` move
-down or up in the set · `S` cycle the sort · `M` rehearse the set's merge ·
-`A` open the release set's Claude session · `r` refresh · `q` quit.
+The keys follow todaydeck's: the arrow keys move, letters are for actions,
+`enter` opens the work and `b` the browser. The footer shows the keys for the
+selected row, then the keys for the whole screen.
+
+On an advisory or one of its PR rows: `enter` open the advisory's Claude
+session · `b` open the advisory, or the PR on a PR row, in the browser · `c`
+mark for CI, or unmark · `t`/`B` send to the top or bottom of the queue · `x`
+clear stuck runs · `R` post the current CI results now (no re-run) · `l` open
+the release checklist · `p` add to or remove from the release set · `K`/`J`
+move up or down in the set · `f` make a fork.
+
+Anywhere on the main screen: `↑`/`↓` move · `+`/`-` raise or lower the cap on
+CI runs at once (from `--max-runs`, default 3; 0 pauses new starts) · `S`
+cycle the sort · `M` rehearse the set's merge · `A` open the release set's
+Claude session · `r` refresh · `q` quit.
 
 On the checklist screen: `space` ticks or unticks the item under the cursor (on
-a missing branch, or an item that isn't set, it waives it) · `C` requests a CVE,
-after a y/n · `a` opens the advisory's Claude session · `r` refresh · `esc` or `q` goes back.
+a missing branch, or an item that isn't set, it waives it) · `enter` opens the
+advisory's Claude session · `C` requests a CVE, after a y/n · `r` refresh ·
+`esc` or `q` goes back.
 
 The checklist wants a CVSS 4.0 score. A vector of another version shows
 "not CVSS 4.0" until you tick it: ticking it says you've decided to keep it.
 
-`a` needs ghsa-manager running inside tmux, and `claude` on your PATH. It opens
+`enter` needs ghsa-manager running inside tmux, and `claude` on your PATH. It opens
 a tmux window named after the advisory's GHSA ID, running an interactive Claude
 Code session in the security checkout (`checkout` above), with no MCP servers.
-Each advisory keeps one session: `a` again switches to its window, or resumes
+Each advisory keeps one session: `enter` again switches to its window, or resumes
 the session once the window is closed. The session starts knowing the
 advisory's ID, links, fork, fix PRs and open checklist items, never its title
 or description. It may read the advisory with `gh api`, and change it only
@@ -80,7 +90,7 @@ the state of the advisory.
 ## The release set
 
 The release set is the advisories you plan to merge in the next release, in
-merge order. `s` adds the advisory under the cursor to the end of the set or
+merge order. `p` adds the advisory under the cursor to the end of the set or
 takes it out, and `J`/`K` move it down or up. The set shows first, under its
 own heading, and the other drafts follow in the order `S` picks: by advisory,
 by the age of their oldest fix PR, or grouped by contributor. `status` prints
@@ -107,7 +117,7 @@ repository under the state directory
 only the result words and the SHAs merged; the conflicting paths are shown on
 the screen and in `rehearse`'s output only.
 
-`A` opens a Claude session about the release set, the same way `a` does for an
+`A` opens a Claude session about the release set, the same way `enter` does for an
 advisory: a tmux window named `release-set`, in the security checkout, with no
 MCP servers. It starts knowing the set in order, by GHSA ID, links, forks and
 fix PRs, never titles or descriptions. It runs `ghsa-manager rehearse` for the

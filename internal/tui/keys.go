@@ -13,7 +13,35 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const help = "c mark for CI · u unmark · t/b send to top/bottom of queue · +/- more/fewer runs at once · x clear stuck runs · R report CI now · l checklist · a Claude · s add/remove from set · J/K move in set · S sort · M rehearse merge · A Claude on set · enter open advisory · p open PR · f make fork · r refresh · q quit"
+// The keys follow todaydeck's: the arrow keys move, letters are for actions,
+// enter opens the work (the advisory's Claude session), b opens the selection
+// in the browser and p picks it for the release set.
+
+// Help for the main screen: the selected row's keys, then the keys for the
+// whole screen.
+const (
+	advisoryHelp = "enter Claude · b open advisory · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
+	prHelp       = "enter Claude · b open PR · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
+	forkHelp     = " · f make fork"
+	screenHelp   = "↑↓ move · +/- more/fewer runs at once · S sort set · M rehearse merge · A Claude on set · r refresh · q quit"
+)
+
+// help is the main screen's help: the selected row's keys (f only where
+// there's no fork yet), then the screen's.
+func (m Model) help() []string {
+	sel, ok := m.selected()
+	if !ok {
+		return []string{screenHelp}
+	}
+	rowHelp := advisoryHelp
+	if sel.kind == rowPR {
+		rowHelp = prHelp
+	}
+	if sel.adv.Fork == "" {
+		rowHelp += forkHelp
+	}
+	return []string{rowHelp, screenHelp}
+}
 
 func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch {
@@ -27,9 +55,9 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
-	case "up", "k":
+	case "up":
 		m.moveCursor(-1)
-	case "down", "j":
+	case "down":
 		m.moveCursor(1)
 	case "r":
 		return m, m.fetch()
@@ -60,23 +88,23 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 	switch k {
 	case "c":
-		return m.mark(sel)
-	case "u":
-		m.updateState(func(s *state.State) error { queue.Unmark(s, sel.adv.ID); return nil })
+		return m.toggleMark(sel)
 	case "t":
 		m.updateState(func(s *state.State) error { queue.ToTop(s, sel.adv.ID); return nil })
-	case "b":
+	case "B":
 		m.updateState(func(s *state.State) error { queue.ToBottom(s, sel.adv.ID); return nil })
 	case "R":
 		return m.reportNow(sel)
 	case "x":
 		m.updateState(func(s *state.State) error { queue.ClearFlights(s, sel.adv.ID); return nil })
 		m.note(sel.adv.ID + ": forgot its in-flight runs")
-	case "enter", "o":
-		m.open(sel.adv.URL)
-	case "p":
-		if len(sel.adv.PRs) > 0 {
-			m.open(sel.adv.PRs[max(0, sel.pr)].URL)
+	case "enter":
+		return m, m.openSession(sel.adv)
+	case "b":
+		if sel.kind == rowPR {
+			m.open(sel.adv.PRs[sel.pr].URL)
+		} else {
+			m.open(sel.adv.URL)
 		}
 	case "f":
 		if sel.adv.Fork == "" {
@@ -84,18 +112,16 @@ func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 		}
 	case "l":
 		m.listID, m.listCursor = sel.adv.ID, 0
-	case "a":
-		return m, m.openSession(sel.adv)
-	case "s", "J", "K":
+	case "p", "J", "K":
 		m.setKey(k, sel.adv.ID)
 	}
 	return m, nil
 }
 
-// setKey adds the advisory to the release set or removes it (s), or moves it
+// setKey adds the advisory to the release set or removes it (p), or moves it
 // down (J) or up (K) one place in the set.
 func (m *Model) setKey(k, id string) {
-	if k == "s" {
+	if k == "p" {
 		m.updateState(func(s *state.State) error { releaseset.Toggle(s, id); return nil })
 		return
 	}
@@ -166,13 +192,27 @@ func (m *Model) releaseSet() []model.Advisory {
 	return set
 }
 
-func (m Model) mark(sel row) (Model, tea.Cmd) {
-	var marked bool
-	if !m.updateState(func(s *state.State) error { marked = queue.Mark(s, sel.adv); return nil }) {
+// toggleMark queues the advisory's non-green PRs for CI, or takes it off the
+// queue if it's on it already.
+func (m Model) toggleMark(sel row) (Model, tea.Cmd) {
+	var marked, unmarked bool
+	if !m.updateState(func(s *state.State) error {
+		if slices.ContainsFunc(s.Queue, func(e state.QueueEntry) bool { return e.GHSA == sel.adv.ID }) {
+			queue.Unmark(s, sel.adv.ID)
+			unmarked = true
+			return nil
+		}
+		marked = queue.Mark(s, sel.adv)
+		return nil
+	}) {
 		return m, nil
 	}
-	if !marked {
-		m.note(sel.adv.ID + ": nothing to run (already queued, or every PR is green on its head)")
+	switch {
+	case unmarked:
+		m.note(sel.adv.ID + ": unmarked; runs already started carry on")
+		return m, nil
+	case !marked:
+		m.note(sel.adv.ID + ": nothing to run (every PR is green on its head)")
 		return m, nil
 	}
 	// Starts wait for a fresh in-flight count.

@@ -249,8 +249,11 @@ func (m Model) footer(s *state.State) string {
 		}
 	case m.listID != "":
 		lines = append(lines, wrapHelp(checklistHelp, m.width)...)
+		lines = append(lines, wrapHelp(checklistScreenHelp, m.width)...)
 	default:
-		lines = append(lines, wrapHelp(help, m.width)...)
+		for _, h := range m.help() {
+			lines = append(lines, wrapHelp(h, m.width)...)
+		}
 	}
 	return strings.Join(lines, "\n")
 }

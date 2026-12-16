@@ -13,7 +13,11 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/state"
 )
 
-const checklistHelp = "space tick/untick · C request CVE · a Claude · esc back"
+// Help for the checklist screen: the item keys, then the screen's.
+const (
+	checklistHelp       = "space tick/untick · enter Claude · C request CVE"
+	checklistScreenHelp = "↑↓ move · r refresh · esc back"
+)
 
 // detailIndent lines an item's extra detail lines up under its first one:
 // " ✓ " plus the label column.
@@ -60,9 +64,9 @@ func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, tea.Quit
 	case "esc", "q":
 		m.listID = ""
-	case "up", "k":
+	case "up":
 		m.listCursor = max(0, m.listCursor-1)
-	case "down", "j":
+	case "down":
 		m.listCursor = min(len(lines)-1, m.listCursor+1)
 	case " ":
 		line, now := lines[m.listCursor], m.deps.Now()
@@ -78,7 +82,7 @@ func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		} else {
 			m.confirmCVE = true
 		}
-	case "a":
+	case "enter":
 		return m, m.openSession(a)
 	case "r":
 		return m, m.fetch()

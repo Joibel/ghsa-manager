@@ -212,6 +212,8 @@ func key(m Model, k string) Model {
 	switch k {
 	case "down":
 		msg = tea.KeyMsg{Type: tea.KeyDown}
+	case "up":
+		msg = tea.KeyMsg{Type: tea.KeyUp}
 	case "enter":
 		msg = tea.KeyMsg{Type: tea.KeyEnter}
 	case "esc":
@@ -260,7 +262,7 @@ func TestToTop_ReordersTheQueueNotTheRows(t *testing.T) {
 	q := queueOf(t, m)
 	require.Len(t, q, 2)
 	assert.Equal(t, idD, q[0].GHSA)
-	m = key(m, "b")
+	m = key(m, "B")
 	assert.Equal(t, idA, queueOf(t, m)[0].GHSA)
 	assert.Equal(t, rowsBefore, m.rows(m.loadState()), "marking and reordering the queue don't move rows")
 }
@@ -460,13 +462,68 @@ func TestMakeForkAsksFirst(t *testing.T) {
 	assert.Equal(t, []string{"GHSA-gggg-hhhh-iiii"}, f.forks)
 }
 
+// b opens the selected row in the browser: an advisory row its advisory, a PR
+// row its PR.
 func TestOpenAdvisoryAndPR(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	m = key(m, "enter")
+	m = key(m, "b")
 	m = key(m, "down") // main PR row
-	key(m, "p")
-	assert.Equal(t, []string{"https://adv/a", "https://pr/a1"}, f.opened)
+	m = key(m, "b")
+	m = key(m, "down") // release-4.1 PR row
+	key(m, "b")
+	assert.Equal(t, []string{"https://adv/a", "https://pr/a1", "https://pr/a2"}, f.opened)
+	assert.Empty(t, f.sessions, "b doesn't open a Claude session")
+}
+
+// enter opens the selected advisory's Claude session, from its PR rows too.
+func TestEnterOpensTheSession(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "down") // main PR row
+	m = pressEnter(t, m)
+	require.Len(t, f.sessions, 1)
+	assert.Equal(t, idA, f.sessions[0].id)
+	assert.Empty(t, f.opened, "enter doesn't open the browser")
+	assert.Contains(t, m.View(), "Started Claude on "+idA)
+}
+
+// c marks an advisory for CI, and unmarks it once it's marked.
+func TestMarkToggles(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = key(m, "c")
+	require.Len(t, queueOf(t, m), 1)
+	m = key(m, "c")
+	assert.Empty(t, queueOf(t, m))
+	assert.Contains(t, m.View(), idA+": unmarked")
+	m = key(m, "c")
+	assert.Len(t, queueOf(t, m), 1, "and marks it again")
+}
+
+// Letters are for actions only: j and k don't move.
+func TestJKDontMove(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	before := selectedRow(t, m)
+	m = key(m, "j")
+	assert.Equal(t, before, selectedRow(t, m))
+	m = key(m, "down")
+	m = key(m, "k")
+	assert.NotEqual(t, before, selectedRow(t, m))
+}
+
+// The help names the selected row's keys first, then the screen's.
+func TestHelpFollowsTheSelection(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	assert.Equal(t, []string{advisoryHelp, screenHelp}, m.help())
+	m = key(m, "down") // main PR row
+	assert.Equal(t, []string{prHelp, screenHelp}, m.help())
+	for range 5 { // to GHSA-gggg, which has no fork
+		m = key(m, "down")
+	}
+	assert.Equal(t, []string{advisoryHelp + forkHelp, screenHelp}, m.help())
 }
 
 // R posts the selected advisory's current CI results straight away, without
@@ -541,7 +598,7 @@ func TestToggleSet(t *testing.T) {
 	before := m.View()
 	require.NotContains(t, before, "RELEASE SET")
 
-	m = key(m, "s")
+	m = key(m, "p")
 	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
 	v := m.View()
 	assert.Contains(t, v, "RELEASE SET · 1 picked")
@@ -555,7 +612,7 @@ func TestToggleSet(t *testing.T) {
 	assert.Equal(t, idA, sel.adv.ID)
 	assert.Equal(t, 0, sel.pr, "still on the same PR row")
 
-	m = key(m, "s")
+	m = key(m, "p")
 	assert.Empty(t, stateOf(t, m).Set)
 	assert.Equal(t, before, m.View(), "an empty set looks as it did")
 }
@@ -626,20 +683,20 @@ func TestCursorSkipsHeaders(t *testing.T) {
 	}
 	require.Less(t, len(want), len(rows), "there are header rows to skip")
 
-	m = key(m, "k") // already at the top
+	m = key(m, "up") // already at the top
 	for range rows {
 		got = append(got, selectedRow(t, m))
-		m = key(m, "j")
+		m = key(m, "down")
 	}
-	assert.Equal(t, want, got[:len(want)], "j visits every advisory and PR row, and nothing else")
+	assert.Equal(t, want, got[:len(want)], "down visits every advisory and PR row, and nothing else")
 	for _, r := range got[len(want):] {
-		assert.Equal(t, want[len(want)-1], r, "j stops at the bottom")
+		assert.Equal(t, want[len(want)-1], r, "down stops at the bottom")
 	}
 	for range rows {
-		m = key(m, "k")
+		m = key(m, "up")
 		assert.True(t, selectedRow(t, m).selectable())
 	}
-	assert.Equal(t, want[0], selectedRow(t, m), "k stops at the top")
+	assert.Equal(t, want[0], selectedRow(t, m), "up stops at the top")
 }
 
 // Review Focus #3: a failed fetch never shrinks the set.

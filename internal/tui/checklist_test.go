@@ -34,7 +34,7 @@ func cursorTo(t *testing.T, m Model, it model.Item, branch string) Model {
 		if l := lines[m.listCursor]; l.item == it && l.branch == branch {
 			return m
 		}
-		m = key(m, "j")
+		m = key(m, "down")
 	}
 	t.Fatalf("no checklist line for %s %q", it, branch)
 	return m
@@ -68,6 +68,7 @@ func TestChecklistOpensAndCloses(t *testing.T) {
 	assert.Equal(t, 0, m.listCursor)
 	v := m.View()
 	assert.Contains(t, v, checklistHelp)
+	assert.Contains(t, v, checklistScreenHelp)
 	assert.NotContains(t, v, "AUTHOR", "the main screen's table isn't shown")
 
 	m = key(m, "esc")
@@ -239,10 +240,10 @@ func TestChecklistStale(t *testing.T) {
 	assert.Contains(t, line, "!")
 }
 
-// pressA presses a and delivers the session note its command returns.
-func pressA(t *testing.T, m Model) Model {
+// pressEnter presses enter and delivers the session note its command returns.
+func pressEnter(t *testing.T, m Model) Model {
 	t.Helper()
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	require.NotNil(t, cmd)
 	next, _ = asModel(t, next).Update(cmd())
 	return asModel(t, next)
@@ -254,7 +255,7 @@ func TestSessionKey(t *testing.T) {
 	wantOpen := []model.Item{model.ItemBranches, model.ItemDescription, model.ItemCVSS, model.ItemCVE, model.ItemVersions, model.ItemCredits}
 
 	f := &fakes{snap: snapshot(), inFlight: 3}
-	m := pressA(t, load(t, newModel(t, f), f))
+	m := pressEnter(t, load(t, newModel(t, f), f))
 	assert.Equal(t, []session{{id: idA, open: wantOpen}}, f.sessions)
 	assert.Contains(t, m.View(), "Started Claude on "+idA)
 
@@ -267,13 +268,13 @@ func TestSessionKey(t *testing.T) {
 	snap.Advisories[0].CVSSVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
 	f.snap = snap
 	m = load(t, m, f)
-	m = pressA(t, m)
+	m = pressEnter(t, m)
 	assert.Equal(t, []session{{id: idA, open: []model.Item{
 		model.ItemBranches, model.ItemCVSS, model.ItemCVE, model.ItemVersions, model.ItemCredits,
 	}}}, f.sessions)
-	assert.Equal(t, idA, m.listID, "a keeps the checklist screen open")
+	assert.Equal(t, idA, m.listID, "enter keeps the checklist screen open")
 
 	f.sessionErr = errors.New("not inside tmux")
-	m = pressA(t, m)
+	m = pressEnter(t, m)
 	assert.Contains(t, m.View(), "not inside tmux")
 }
