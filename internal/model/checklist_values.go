@@ -43,13 +43,16 @@ func ValueHash(a Advisory, it Item) string {
 
 // creditHints suggests credits that look missing: the fix PRs' authors as
 // remediation developers, and their approvers as remediation reviewers.
+// GitHub gives each user one credit on an advisory, whatever roles they
+// played, so someone already credited, in any role, isn't suggested, and no
+// one is suggested twice: an author who also approved is a developer.
 func creditHints(a Advisory) []Credit {
 	var hints []Credit
 	suggest := func(user, typ string) {
 		if user == "" {
 			return
 		}
-		match := func(c Credit) bool { return strings.EqualFold(c.User, user) && c.Type == typ }
+		match := func(c Credit) bool { return strings.EqualFold(c.User, user) }
 		if slices.ContainsFunc(a.Credits, match) || slices.ContainsFunc(hints, match) {
 			return
 		}

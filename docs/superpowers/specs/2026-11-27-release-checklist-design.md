@@ -209,6 +209,10 @@ document still applies unless this one changes it.
   (`remediation_reviewer`). The hints never tick or block the item, and
   they're only shown on the checklist screen. A credit that is `declined`
   shows as declined.
+  GitHub gives each user one credit on an advisory, whatever roles they
+  played, so a hint is only for someone with no credit at all, and no one
+  gets two: an author who also approved is hinted as a developer. The Claude
+  sessions' rules say the same. *(Alan)*
 - **Recording CVE requests:** add a `ghsa-manager request-cve <GHSA>`
   subcommand. It calls the API and records the request in local state. The
   checklist screen's CVE key uses the same code. The session is told to use

@@ -439,10 +439,22 @@ func TestCreditHints(t *testing.T) {
 		assert.Empty(t, result(t, Evaluate(a, nil, 2, Checks{}), ItemCredits).Hints)
 	})
 
+	// GitHub gives each user one credit on an advisory, whatever roles they
+	// played.
 	t.Run("a credit of another type", func(t *testing.T) {
-		a := Advisory{PRs: []FixPR{fixer}, Credits: []Credit{{User: "fixer", Type: "finder"}}}
-		assert.Equal(t, []Credit{{User: "fixer", Type: "remediation_developer"}},
-			result(t, Evaluate(a, nil, 2, Checks{}), ItemCredits).Hints)
+		a := Advisory{PRs: []FixPR{fixer}, Credits: []Credit{{User: "Fixer", Type: "finder"}}}
+		assert.Empty(t, result(t, Evaluate(a, nil, 2, Checks{}), ItemCredits).Hints)
+	})
+
+	t.Run("one suggestion per user", func(t *testing.T) {
+		p1 := fixer
+		p1.Reviews = []Review{approved("rev", headSHA)}
+		p2 := FixPR{Number: 2, Base: "release-4.0", Author: "rev", HeadSHA: headSHA, Reviews: []Review{approved("fixer", headSHA)}}
+		a := Advisory{PRs: []FixPR{p1, p2}}
+		assert.Equal(t, []Credit{
+			{User: "fixer", Type: "remediation_developer"},
+			{User: "rev", Type: "remediation_developer"},
+		}, result(t, Evaluate(a, nil, 2, Checks{}), ItemCredits).Hints, "authors who also approved are developers")
 	})
 }
 

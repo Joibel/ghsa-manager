@@ -91,6 +91,10 @@ var open = []model.Item{model.ItemCVSS, model.ItemCredits} //nolint:gochecknoglo
 // cvss4Rule is the rule both prompts carry: CVSS 4.0, unless Alan says otherwise.
 const cvss4Rule = "Score an advisory with CVSS 4.0 (a `CVSS:4.0/...` vector), unless Alan has decided otherwise"
 
+// creditRule is the rule both prompts carry: one credit per user.
+const creditRule = "GitHub gives each user one credit on an advisory, whatever roles they played: " +
+	"suggest a credit only for someone who has none."
+
 func TestOpenStarts(t *testing.T) {
 	f, o := setup(t)
 	msg, err := o.Open(context.Background(), advisory(), open)
@@ -270,6 +274,7 @@ func TestPrompt(t *testing.T) {
 		"Never post comments on the advisory",
 		"never push to the public upstream",
 		cvss4Rule,
+		creditRule,
 	} {
 		assert.Contains(t, p, want)
 	}
@@ -352,6 +357,7 @@ func TestReleasePrompt(t *testing.T) {
 		"never push to the public upstream, argoproj/argo-workflows",
 		"Don't push to any fork's PR branch without Alan's say-so in this chat.",
 		cvss4Rule,
+		creditRule,
 		"The first rehearsal fetches upstream's whole history and can take several minutes, " +
 			"so run it with a long timeout (or ask Alan to press M in ghsa-manager first).",
 	} {
