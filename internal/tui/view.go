@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/queue"
@@ -14,18 +16,18 @@ import (
 )
 
 type styles struct {
-	header, heading, selected, dim, warn, bad, good lipgloss.Style
+	header, heading, accent, dim, warn, bad, good lipgloss.Style
 }
 
 func newStyles() styles {
 	return styles{
-		header:   lipgloss.NewStyle().Faint(true),
-		heading:  lipgloss.NewStyle().Bold(true),
-		selected: lipgloss.NewStyle().Reverse(true),
-		dim:      lipgloss.NewStyle().Faint(true),
-		warn:     lipgloss.NewStyle().Foreground(lipgloss.Color("3")),
-		bad:      lipgloss.NewStyle().Foreground(lipgloss.Color("1")),
-		good:     lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
+		header:  lipgloss.NewStyle().Faint(true),
+		heading: lipgloss.NewStyle().Bold(true),
+		accent:  lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true),
+		dim:     lipgloss.NewStyle().Faint(true),
+		warn:    lipgloss.NewStyle().Foreground(lipgloss.Color("3")),
+		bad:     lipgloss.NewStyle().Foreground(lipgloss.Color("1")),
+		good:    lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
 	}
 }
 
@@ -43,8 +45,17 @@ func statusStyle(st styles, s model.Status) lipgloss.Style {
 	return st.dim
 }
 
-// View renders layout A, or an advisory's checklist screen, and the footer.
-func (m Model) View() string {
+// View draws the screen, on the terminal's alternate screen.
+func (m Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.WindowTitle = "ghsa-manager"
+	return v
+}
+
+// render is the header, then layout A or an advisory's checklist screen, then
+// the footer.
+func (m Model) render() string {
 	st := newStyles()
 	s := m.loadState()
 	queueIDs := make([]string, 0, len(s.Queue))
@@ -52,26 +63,57 @@ func (m Model) View() string {
 		queueIDs = append(queueIDs, e.GHSA)
 	}
 	lists := render.Checklists(m.snap, s.Checks, m.deps.Supported)
+	head := []string{m.header(st, s), ""}
 	if a, ok := m.advisory(m.listID); ok {
-		head, body, first, last := m.checklistView(st, a, lists[a.ID], s.Checks[a.ID])
-		return m.frame(st, []string{head, ""}, body, first, last, m.footer(s))
+		top, body, first, last := m.checklistView(st, a, lists[a.ID], s.Checks[a.ID])
+		body = m.highlight(body, 0, len(body), first, last)
+		return m.frame(st, append(head, top, ""), body, first, last, m.footer(st, s))
 	}
 	rows := m.rows(s)
 	// The column heading stays put, unless the set's sections bring their own.
-	var head []string
 	if !slices.ContainsFunc(rows, func(r row) bool { return r.kind == rowColumns }) {
-		head = []string{st.header.Render(render.ColumnHeader(false))}
+		head = append(head, st.header.Render(render.ColumnHeader(false)))
 	}
 	cursor := m.cursor(rows)
 	body := make([]string, 0, len(rows))
-	for i, r := range rows {
-		line := m.rowText(st, r, s, queueIDs, lists[r.adv.ID])
-		if i == cursor && r.selectable() {
-			line = st.selected.Render(line)
-		}
-		body = append(body, line)
+	for _, r := range rows {
+		body = append(body, m.rowText(st, r, s, queueIDs, lists[r.adv.ID]))
 	}
-	return m.frame(st, head, body, cursor, cursor, m.footer(s))
+	if len(rows) > 0 && rows[cursor].selectable() {
+		lo, hi := sectionSpan(rows, cursor)
+		body = m.highlight(body, lo, hi, cursor, cursor)
+	}
+	return m.frame(st, head, body, cursor, cursor, m.footer(st, s))
+}
+
+// header is the screen's top line: the upstream repository on the left, and
+// the CI queue and fetch on the right.
+func (m Model) header(st styles, s *state.State) string {
+	name := m.deps.Repo
+	if name == "" {
+		name = "ghsa-manager"
+	}
+	left := " " + st.accent.Render(name)
+	queued := 0
+	for _, e := range s.Queue {
+		queued += len(e.Pending)
+	}
+	right := fmt.Sprintf("running %d/%d", queue.InFlight(s, m.mirrorInFlight, m.countedAt), m.maxRuns)
+	if m.maxRuns == 0 {
+		right += " (paused)"
+	}
+	right += fmt.Sprintf(" · queued %d", queued)
+	if m.rehearsing {
+		right += " · rehearsing…"
+	}
+	if !m.snap.FetchedAt.IsZero() {
+		right += " · fetched " + m.snap.FetchedAt.Format("15:04")
+	}
+	gap := 2
+	if m.width > 0 {
+		gap = max(m.width-lipgloss.Width(left)-lipgloss.Width(right)-1, 2)
+	}
+	return left + strings.Repeat(" ", gap) + right
 }
 
 // frame joins a screen's fixed head lines, its body and its footer. When they
@@ -211,33 +253,20 @@ func cherryPicksBusy(a model.Advisory, s *state.State) bool {
 	return false
 }
 
-func (m Model) footer(s *state.State) string {
-	queued := 0
-	for _, e := range s.Queue {
-		queued += len(e.Pending)
-	}
-	inFlight := queue.InFlight(s, m.mirrorInFlight, m.countedAt)
-	line := fmt.Sprintf(" running %d/%d", inFlight, m.maxRuns)
-	if m.maxRuns == 0 {
-		line += " (paused)"
-	}
-	line += fmt.Sprintf(" · queued %d", queued)
+// footer is the push box while a start runs, the status line, any error,
+// then a y/n prompt or the help.
+func (m Model) footer(st styles, s *state.State) string {
+	var lines []string
 	if m.running != "" {
-		line += " · pushing " + m.running + " (touch YubiKey)"
+		lines = append(lines, m.pushBox(st)...)
 	}
-	if m.rehearsing {
-		line += " · rehearsing…"
+	if m.status != "" {
+		lines = append(lines, wrapHelp(m.status, m.width)...)
 	}
-	if !m.snap.FetchedAt.IsZero() {
-		line += " · fetched " + m.snap.FetchedAt.Format("15:04")
-	}
-	lines := []string{line}
 	if m.err != "" {
-		lines = append(lines, " error: "+m.err)
+		lines = append(lines, st.bad.Render(" error: "+m.err))
 	}
-	for _, n := range m.notes {
-		lines = append(lines, " "+n)
-	}
+	var help []string
 	switch {
 	case m.confirmFork != "":
 		lines = append(lines, " make a fork for "+m.confirmFork+"? y/n")
@@ -248,14 +277,39 @@ func (m Model) footer(s *state.State) string {
 			lines = append(lines, " request a CVE for "+m.listID+"? y/n")
 		}
 	case m.listID != "":
-		lines = append(lines, wrapHelp(checklistHelp, m.width)...)
-		lines = append(lines, wrapHelp(checklistScreenHelp, m.width)...)
+		help = []string{checklistHelp, checklistScreenHelp}
 	default:
-		for _, h := range m.help() {
-			lines = append(lines, wrapHelp(h, m.width)...)
+		help = m.help()
+	}
+	for _, h := range help {
+		for _, l := range wrapHelp(h, m.width) {
+			lines = append(lines, st.dim.Render(l))
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// pushBox is the box shown while a start runs: ghsa-ci.sh pushes over SSH,
+// which waits for a YubiKey touch that's easy to miss. It counts the time so
+// far, and offers esc to cancel on the main screen, where esc isn't "back".
+func (m Model) pushBox(st styles) []string {
+	waited := m.deps.Now().Sub(m.runningSince).Truncate(time.Second)
+	body := []string{
+		st.heading.Render("Starting CI for " + m.running + "…"),
+		"If your YubiKey is blinking, touch it.",
+		st.dim.Render(fmt.Sprintf("%s so far · gives up after %s", clock(waited), clock(runTimeout))),
+	}
+	if m.listID == "" {
+		body = append(body, st.dim.Render("esc cancel"))
+	}
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6")).
+		Padding(0, 2).MarginLeft(1)
+	return strings.Split(box.Render(strings.Join(body, "\n")), "\n")
+}
+
+// clock is a duration as m:ss.
+func clock(d time.Duration) string {
+	return fmt.Sprintf("%d:%02d", int(d.Minutes()), int(d.Seconds())%60)
 }
 
 // wrapHelp lays a help text out as footer lines no wider than width, breaking

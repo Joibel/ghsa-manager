@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/queue"
@@ -24,14 +25,21 @@ const (
 	prHelp       = "enter Claude · b open PR · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
 	forkHelp     = " · f make fork"
 	screenHelp   = "↑↓ move · +/- more/fewer runs at once · S sort set · M rehearse merge · A Claude on set · r refresh · q quit"
+	// sectionsHelp replaces screenHelp's first key when there's more than one
+	// section to tab between.
+	sectionsHelp = "tab/↑↓ move"
 )
 
 // help is the main screen's help: the selected row's keys (f only where
 // there's no fork yet), then the screen's.
 func (m Model) help() []string {
+	screen := screenHelp
+	if len(sectionStarts(m.rows(m.loadState()))) > 1 {
+		screen = sectionsHelp + strings.TrimPrefix(screen, "↑↓ move")
+	}
 	sel, ok := m.selected()
 	if !ok {
-		return []string{screenHelp}
+		return []string{screen}
 	}
 	rowHelp := advisoryHelp
 	if sel.kind == rowPR {
@@ -40,10 +48,10 @@ func (m Model) help() []string {
 	if sel.adv.Fork == "" {
 		rowHelp += forkHelp
 	}
-	return []string{rowHelp, screenHelp}
+	return []string{rowHelp, screen}
 }
 
-func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
+func (m Model) key(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch {
 	case m.confirmFork != "":
 		return m.confirm(msg)
@@ -55,10 +63,10 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
-	case "up":
-		m.moveCursor(-1)
-	case "down":
-		m.moveCursor(1)
+	case keyUp, keyDown, keyTab, keyShiftTab:
+		m.navKey(msg.String())
+	case keyEsc:
+		m.cancelStart()
 	case "r":
 		return m, m.fetch()
 	case "+", "=":
@@ -84,6 +92,28 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// navKey moves the cursor: up and down a row, tab and shift+tab a section.
+func (m *Model) navKey(k string) {
+	switch k {
+	case keyUp:
+		m.moveCursor(-1)
+	case keyDown:
+		m.moveCursor(1)
+	case keyTab:
+		m.tab(1)
+	case keyShiftTab:
+		m.tab(-1)
+	}
+}
+
+// cancelStart cancels the CI start under way, if there is one.
+func (m *Model) cancelStart() {
+	if m.cancelRun != nil {
+		m.cancelRun()
+		m.note("stopping the start for " + m.running + "…")
+	}
+}
+
 // action applies a key to the selected row's advisory or PR.
 func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 	switch k {
@@ -98,7 +128,7 @@ func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 	case "x":
 		m.updateState(func(s *state.State) error { queue.ClearFlights(s, sel.adv.ID); return nil })
 		m.note(sel.adv.ID + ": forgot its in-flight runs")
-	case "enter":
+	case keyEnter:
 		return m, m.openSession(sel.adv)
 	case "b":
 		if sel.kind == rowPR {
@@ -239,7 +269,7 @@ func (m *Model) open(url string) {
 	}
 }
 
-func (m Model) confirm(msg tea.KeyMsg) (Model, tea.Cmd) {
+func (m Model) confirm(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	id := m.confirmFork
 	m.confirmFork = ""
 	if msg.String() != "y" {

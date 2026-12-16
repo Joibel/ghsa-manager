@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -66,17 +65,17 @@ func TestChecklistOpensAndCloses(t *testing.T) {
 	m = key(m, "l")
 	assert.Equal(t, idA, m.listID)
 	assert.Equal(t, 0, m.listCursor)
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, checklistHelp)
 	assert.Contains(t, v, checklistScreenHelp)
 	assert.NotContains(t, v, "AUTHOR", "the main screen's table isn't shown")
 
 	m = key(m, "esc")
 	assert.Empty(t, m.listID)
-	assert.Contains(t, m.View(), "AUTHOR")
+	assert.Contains(t, screen(m), "AUTHOR")
 
 	m = key(m, "l")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	next, cmd := m.Update(press("q"))
 	m = asModel(t, next)
 	assert.Nil(t, cmd, "q goes back, it doesn't quit")
 	assert.Empty(t, m.listID)
@@ -84,7 +83,7 @@ func TestChecklistOpensAndCloses(t *testing.T) {
 
 func TestChecklistDetails(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
-	v := openList(t, f).View()
+	v := screen(openList(t, f))
 	assert.Contains(t, lineWith(t, v, "branches"), "✗")
 	assert.Contains(t, v, "main #1 ✓ · release-4.2 missing · release-4.1 #2 ✓ · release-4.0 #3 ✓")
 	assert.Contains(t, lineWith(t, v, "release-4.2  missing"), "✗")
@@ -104,13 +103,13 @@ func TestChecklistTickPersists(t *testing.T) {
 	tick, ok := checksOf(t, f).Ticks[model.ItemDescription]
 	require.True(t, ok)
 	assert.Equal(t, now(), tick.At.UTC())
-	line := lineWith(t, m.View(), "description")
+	line := lineWith(t, screen(m), "description")
 	assert.Contains(t, line, "✓")
 	assert.Contains(t, line, "ticked 26 Nov")
 
 	m = key(m, "space")
 	assert.NotContains(t, checksOf(t, f).Ticks, model.ItemDescription)
-	assert.Contains(t, lineWith(t, m.View(), "description"), "✗")
+	assert.Contains(t, lineWith(t, screen(m), "description"), "✗")
 }
 
 func TestChecklistWaiveBranch(t *testing.T) {
@@ -118,35 +117,35 @@ func TestChecklistWaiveBranch(t *testing.T) {
 	m := cursorTo(t, openList(t, f), model.ItemBranches, "release-4.2")
 	m = key(m, "space")
 	assert.Contains(t, checksOf(t, f).Waived, "branch:release-4.2")
-	assert.Contains(t, lineWith(t, m.View(), "release-4.2  waived"), "~")
+	assert.Contains(t, lineWith(t, screen(m), "release-4.2  waived"), "~")
 }
 
 func TestChecklistRequestCVE(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := openList(t, f)
 	m = key(m, "C")
-	assert.Contains(t, m.View(), "request a CVE for "+idA+"? y/n")
+	assert.Contains(t, screen(m), "request a CVE for "+idA+"? y/n")
 	m = key(m, "n")
 	assert.Empty(t, f.cves)
-	assert.Contains(t, m.View(), checklistHelp)
+	assert.Contains(t, screen(m), checklistHelp)
 
 	m = key(m, "C")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	next, cmd := m.Update(press("y"))
 	m = asModel(t, next)
 	require.NotNil(t, cmd)
 	next, _ = m.Update(cmd())
 	m = asModel(t, next)
 	assert.Equal(t, []string{idA}, f.cves)
-	assert.Contains(t, m.View(), "requested a CVE for "+idA)
+	assert.Contains(t, screen(m), "requested a CVE for "+idA)
 }
 
 func TestChecklistRequestCVEFails(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3, cveErr: errors.New("requesting a CVE for " + idA + ": 422")}
 	m := key(openList(t, f), "C")
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_, cmd := m.Update(press("y"))
 	require.NotNil(t, cmd)
 	next, _ := m.Update(cmd())
-	assert.Contains(t, asModel(t, next).View(), "requesting a CVE for "+idA+": 422")
+	assert.Contains(t, screen(asModel(t, next)), "requesting a CVE for "+idA+": 422")
 }
 
 // An advisory that has a CVE needs no request: C says so and doesn't ask.
@@ -155,11 +154,11 @@ func TestChecklistRequestCVEHasOne(t *testing.T) {
 	snap.Advisories[0].CVEID = "CVE-2026-1234"
 	f := &fakes{snap: snap, inFlight: 3}
 	m := key(openList(t, f), "C")
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, idA+" already has CVE-2026-1234")
 	assert.NotContains(t, v, "y/n")
 	assert.Contains(t, v, checklistHelp)
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	next, cmd := m.Update(press("y"))
 	asModel(t, next)
 	assert.Nil(t, cmd)
 	assert.Empty(t, f.cves)
@@ -176,8 +175,8 @@ func TestChecklistRequestCVEAgain(t *testing.T) {
 		return nil
 	}))
 	m = key(m, "C")
-	assert.Contains(t, m.View(), "a CVE was already requested for "+idA+" on 26 Nov; request again? y/n")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	assert.Contains(t, screen(m), "a CVE was already requested for "+idA+" on 26 Nov; request again? y/n")
+	next, cmd := m.Update(press("y"))
 	m = asModel(t, next)
 	require.NotNil(t, cmd)
 	next, _ = m.Update(cmd())
@@ -195,7 +194,7 @@ func TestChecklistCVERequested(t *testing.T) {
 		s.Checks[idA] = c
 		return nil
 	}))
-	line := lineWith(t, m.View(), "cve")
+	line := lineWith(t, screen(m), "cve")
 	assert.Contains(t, line, "requested 26 Nov")
 	assert.Contains(t, line, "✓")
 }
@@ -206,7 +205,7 @@ func TestChecklistVanished(t *testing.T) {
 	f.snap = source.Snapshot{FetchedAt: now(), Advisories: snapshot().Advisories[1:]}
 	m = load(t, m, f)
 	assert.Empty(t, m.listID)
-	assert.Contains(t, m.View(), idA+" is no longer a draft")
+	assert.Contains(t, screen(m), idA+" is no longer a draft")
 }
 
 func TestChecklistCVSS4(t *testing.T) {
@@ -214,14 +213,14 @@ func TestChecklistCVSS4(t *testing.T) {
 	const v4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
 	snap := snapshot()
 	snap.Advisories[0].CVSSVector = v4
-	line := lineWith(t, openList(t, &fakes{snap: snap, inFlight: 3}).View(), "cvss")
+	line := lineWith(t, screen(openList(t, &fakes{snap: snap, inFlight: 3})), "cvss")
 	assert.Contains(t, line, v4+" · not ticked")
 	assert.NotContains(t, line, "not CVSS 4.0")
 
 	// Ticking a vector that isn't 4.0 is Alan deciding otherwise.
 	m := openList(t, &fakes{snap: snapshot(), inFlight: 3})
 	m = key(cursorTo(t, m, model.ItemCVSS, ""), "space")
-	line = lineWith(t, m.View(), "cvss")
+	line = lineWith(t, screen(m), "cvss")
 	assert.Contains(t, line, cvssA+" · ticked")
 	assert.NotContains(t, line, "not CVSS 4.0")
 }
@@ -235,7 +234,7 @@ func TestChecklistStale(t *testing.T) {
 		}}
 		return nil
 	}))
-	line := lineWith(t, m.View(), "cvss")
+	line := lineWith(t, screen(m), "cvss")
 	assert.Contains(t, line, "ticked (changed since)")
 	assert.Contains(t, line, "!")
 }
@@ -243,7 +242,7 @@ func TestChecklistStale(t *testing.T) {
 // pressEnter presses enter and delivers the session note its command returns.
 func pressEnter(t *testing.T, m Model) Model {
 	t.Helper()
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(press("enter"))
 	require.NotNil(t, cmd)
 	next, _ = asModel(t, next).Update(cmd())
 	return asModel(t, next)
@@ -257,7 +256,7 @@ func TestSessionKey(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := pressEnter(t, load(t, newModel(t, f), f))
 	assert.Equal(t, []session{{id: idA, open: wantOpen}}, f.sessions)
-	assert.Contains(t, m.View(), "Started Claude on "+idA)
+	assert.Contains(t, screen(m), "Started Claude on "+idA)
 
 	// On the checklist screen, a ticked item isn't open, and a stale one is.
 	f = &fakes{snap: snapshot(), inFlight: 3}
@@ -276,5 +275,5 @@ func TestSessionKey(t *testing.T) {
 
 	f.sessionErr = errors.New("not inside tmux")
 	m = pressEnter(t, m)
-	assert.Contains(t, m.View(), "not inside tmux")
+	assert.Contains(t, screen(m), "not inside tmux")
 }

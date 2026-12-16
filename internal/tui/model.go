@@ -5,13 +5,15 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"image/color"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/Joibel/ghsa-manager/internal/mirror"
 	"github.com/Joibel/ghsa-manager/internal/model"
@@ -25,7 +27,6 @@ import (
 )
 
 const (
-	maxNotes = 3
 	// runTimeout bounds a ghsa-ci.sh run, which can wait minutes for GitHub
 	// to rebuild merge commits.
 	runTimeout = 25 * time.Minute
@@ -60,7 +61,9 @@ type Deps struct {
 	Open      func(url string) error
 	Now       func() time.Time
 	StatePath string
-	Refresh   time.Duration
+	// Repo is the upstream repository, owner/name, for the header.
+	Repo    string
+	Refresh time.Duration
 	// MaxRuns is the cap on in-flight mirror CI runs the screen starts with.
 	MaxRuns int
 	// Supported is how many supported release branches the checklist expects.
@@ -75,8 +78,14 @@ type Model struct {
 	countedAt  time.Time
 	snap       source.Snapshot
 	// running is the advisory whose start is in progress, if any. Only one runs
-	// at a time, so a YubiKey touch is never ambiguous.
-	running     string
+	// at a time, so a YubiKey touch is never ambiguous. runningSince is when it
+	// began, for the push box's clock, and cancelRun stops it.
+	running      string
+	runningSince time.Time
+	cancelRun    context.CancelFunc
+	// bg is the terminal's background colour, once it reports it: the tints
+	// are shades of it.
+	bg          color.Color
 	confirmFork string
 	err         string
 	// selID and selPR are the selected row: an advisory, and its PR index or -1.
@@ -84,8 +93,9 @@ type Model struct {
 	selID string
 	// listID is the advisory on the checklist screen; "" means the main
 	// screen. listCursor is the checklist line selected.
-	listID         string
-	notes          []string
+	listID string
+	// status is the last thing that happened, for the status line.
+	status         string
 	deps           Deps
 	selPR          int
 	listCursor     int
@@ -105,6 +115,8 @@ type Model struct {
 	// retrying is true while a retry of a failed fetch is waiting, so failures
 	// meanwhile don't stack up more.
 	retrying bool
+	// lightBg is whether bg is light.
+	lightBg bool
 }
 
 // flight is a CI run re-run or adopted without ghsa-ci.sh.
@@ -133,9 +145,10 @@ type (
 		err error
 		rep rehearse.Report
 	}
-	noteMsg  string
-	tickMsg  time.Time
-	retryMsg struct{}
+	noteMsg    string
+	tickMsg    time.Time
+	retryMsg   struct{}
+	runTickMsg struct{ since time.Time }
 )
 
 // rowKind is what a screen line is. Only advisory and PR rows can be selected.
@@ -177,8 +190,19 @@ func New(d Deps) Model {
 	return Model{deps: d, selPR: -1, maxRuns: max(0, d.MaxRuns)}
 }
 
-// Init starts the first fetch and the refresh ticker.
-func (m Model) Init() tea.Cmd { return tea.Batch(m.fetch(), m.tick()) }
+// Init starts the first fetch and the refresh ticker, and asks the terminal
+// for its background, which the tints are shades of.
+func (m Model) Init() tea.Cmd { return tea.Batch(m.fetch(), m.tick(), tea.RequestBackgroundColor) }
+
+// runTick redraws the push box's clock each second while the start begun at
+// since runs. A tick for an earlier start stops, so only one ticks at a time.
+func (m Model) runTick() tea.Cmd {
+	since := m.runningSince
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return runTickMsg{since: since} })
+}
+
+// errStopped is a start's error once esc has cancelled it.
+var errStopped = errors.New("stopped from the screen")
 
 func (m Model) tick() tea.Cmd {
 	return tea.Tick(m.deps.Refresh, func(t time.Time) tea.Msg { return tickMsg(t) })
@@ -205,30 +229,16 @@ func (m Model) fetch() tea.Cmd {
 // Update handles keys, fetch results and finished starts.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.key(msg)
 	case snapMsg:
-		if msg.snap.Err != nil {
-			m.err = fmt.Sprintf("%v (trying again in %s)", msg.snap.Err, fetchRetry)
-			if m.retrying {
-				return m, nil
-			}
-			m.retrying = true
-			return m, tea.Tick(fetchRetry, func(time.Time) tea.Msg { return retryMsg{} })
+		return m.snapped(msg)
+	case tea.WindowSizeMsg, tea.BackgroundColorMsg:
+		return m.terminal(msg), nil
+	case runTickMsg:
+		if m.running != "" && msg.since.Equal(m.runningSince) {
+			return m, m.runTick()
 		}
-		m.err = ""
-		m.snap, m.mirrorInFlight, m.countedAt = msg.snap, msg.inFlight, msg.countedAt
-		if _, ok := m.advisory(m.listID); m.listID != "" && !ok {
-			m.note(m.listID + " is no longer a draft")
-			m.listID, m.confirmCVE = "", false
-		}
-		next, cmd := m.afterRefresh()
-		if sel, ok := next.selected(); next.selID == "" && ok {
-			next.selID, next.selPR = sel.adv.ID, sel.pr
-		}
-		return next, cmd
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case runDoneMsg:
 		return m.runDone(msg)
@@ -246,12 +256,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) note(s string) {
-	m.notes = append(m.notes, s)
-	if len(m.notes) > maxNotes {
-		m.notes = m.notes[len(m.notes)-maxNotes:]
+// note puts s on the status line, in place of what was there.
+// snapped takes a fetch's result: on an error it keeps the last snapshot and
+// tries again soon; otherwise it shows the new one and acts on it.
+func (m Model) snapped(msg snapMsg) (Model, tea.Cmd) {
+	if msg.snap.Err != nil {
+		m.err = fmt.Sprintf("%v (trying again in %s)", msg.snap.Err, fetchRetry)
+		if m.retrying {
+			return m, nil
+		}
+		m.retrying = true
+		return m, tea.Tick(fetchRetry, func(time.Time) tea.Msg { return retryMsg{} })
 	}
+	m.err = ""
+	m.snap, m.mirrorInFlight, m.countedAt = msg.snap, msg.inFlight, msg.countedAt
+	if _, ok := m.advisory(m.listID); m.listID != "" && !ok {
+		m.note(m.listID + " is no longer a draft")
+		m.listID, m.confirmCVE = "", false
+	}
+	next, cmd := m.afterRefresh()
+	if sel, ok := next.selected(); next.selID == "" && ok {
+		next.selID, next.selPR = sel.adv.ID, sel.pr
+	}
+	return next, cmd
 }
+
+// terminal notes what the terminal says of itself: its size, and its
+// background.
+func (m Model) terminal(msg tea.Msg) Model {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		m.bg, m.lightBg = msg.Color, !msg.IsDark()
+	}
+	return m
+}
+
+func (m *Model) note(s string) { m.status = s }
 
 func (m *Model) updateState(fn func(*state.State) error) bool {
 	if err := state.Update(m.deps.StatePath, fn); err != nil {
@@ -295,8 +337,8 @@ func (m Model) afterRefresh() (Model, tea.Cmd) {
 		}
 		return nil
 	})
-	for _, n := range notes {
-		m.note(n)
+	if len(notes) > 0 {
+		m.note(strings.Join(notes, " · "))
 	}
 	cmds := make([]tea.Cmd, 0, len(toReport)+1)
 	for _, id := range toReport {
@@ -383,29 +425,47 @@ func (m *Model) schedule() tea.Cmd {
 			script = append(script, p.Number)
 		}
 	}
-	m.running = ghsa
 	d := m.deps
-	return func() tea.Msg {
-		done := runDoneMsg{ghsa: ghsa, startedAt: d.Now(), flights: adopt}
-		for _, f := range rerun {
-			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-			err := d.Rerun(ctx, f.runID)
+	run, stop := context.WithCancel(context.Background())
+	m.running, m.runningSince, m.cancelRun = ghsa, d.Now(), stop
+	return tea.Batch(func() tea.Msg {
+		defer stop()
+		return start(run, d, ghsa, adopt, rerun, script)
+	}, m.runTick())
+}
+
+// start gets CI going for an advisory's PRs, off the Bubble Tea loop: it
+// adopts runs already going, re-runs what it can through the API, and sends
+// the rest, and any re-run that fails, through ghsa-ci.sh. Once run is
+// cancelled (esc), whatever hasn't started fails with errStopped.
+func start(run context.Context, d Deps, ghsa string, adopt, rerun []flight, script []int) runDoneMsg {
+	done := runDoneMsg{ghsa: ghsa, startedAt: d.Now(), flights: adopt}
+	for _, f := range rerun {
+		var err error
+		if err = run.Err(); err == nil {
+			ctx, cancel := context.WithTimeout(run, callTimeout)
+			err = d.Rerun(ctx, f.runID)
 			cancel()
-			if err != nil { // e.g. too old to re-run: start it afresh instead
-				script = append(script, f.pr)
-				continue
-			}
-			f.startedAt = done.startedAt
-			done.flights = append(done.flights, f)
 		}
-		if len(script) > 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
-			done.prs = script
+		if err != nil { // e.g. too old to re-run: start it afresh instead
+			script = append(script, f.pr)
+			continue
+		}
+		f.startedAt = done.startedAt
+		done.flights = append(done.flights, f)
+	}
+	if len(script) > 0 {
+		done.prs = script
+		if run.Err() == nil {
+			ctx, cancel := context.WithTimeout(run, runTimeout)
 			done.results, done.err = d.Run(ctx, ghsa, script)
 			cancel()
 		}
-		return done
+		if run.Err() != nil {
+			done.err = errStopped
+		}
 	}
+	return done
 }
 
 type startKind int
@@ -445,7 +505,7 @@ func prByNumber(a model.Advisory, n int) (model.FixPR, bool) {
 }
 
 func (m Model) runDone(msg runDoneMsg) (Model, tea.Cmd) {
-	m.running = ""
+	m.running, m.cancelRun = "", nil
 	m.updateState(func(s *state.State) error {
 		for _, f := range msg.flights {
 			queue.RecordFlight(s, msg.ghsa, f.pr, f.branch, f.head, f.base, f.startedAt, f.runID)

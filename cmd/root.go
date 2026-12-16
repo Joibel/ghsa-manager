@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/google/go-github/v90/github"
 	"github.com/spf13/cobra"
 
@@ -54,7 +54,7 @@ The upstream and mirror repositories come from the config file
 			if err != nil {
 				return err
 			}
-			p := tea.NewProgram(tui.New(deps(client, cfg, maxRuns, refresh)), tea.WithAltScreen(), tea.WithContext(c.Context()))
+			p := tea.NewProgram(tui.New(deps(client, cfg, maxRuns, refresh)), tea.WithContext(c.Context()))
 			if _, err := p.Run(); err != nil {
 				return fmt.Errorf("running the TUI: %w", err)
 			}
@@ -91,6 +91,7 @@ func deps(c *github.Client, cfg config.Config, maxRuns int, refresh time.Duratio
 	statePath := state.Path(repos.Upstream.String())
 	o := opener(repos, cfg.Checkout)
 	return tui.Deps{
+		Repo:     repos.Upstream.String(),
 		Fetch:    src.Fetch,
 		InFlight: facts.InFlight,
 		Run:      run.Run,

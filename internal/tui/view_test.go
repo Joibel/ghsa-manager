@@ -1,13 +1,15 @@
 package tui
 
 import (
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +22,7 @@ func TestView_LayoutA(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 1}
 	m := load(t, newModel(t, f), f)
 	m = key(m, "c") // queue GHSA-aaaa; one slot of three is taken in the mirror
-	v := m.View()
+	v := screen(m)
 	for _, want := range []string{
 		"GHSA-aaaa-bbbb-cccc",
 		"needs CI",
@@ -45,7 +47,7 @@ func TestView_AdvisoryTitles(t *testing.T) {
 	m := load(t, newModel(t, f), f)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	m = asModel(t, next)
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, "Workflow archive lookup crosses namespaces")
 	for _, line := range strings.Split(v, "\n") {
 		if strings.Contains(line, "GHSA-gggg-hhhh-iiii") {
@@ -59,13 +61,13 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
 	rows := m.rows(m.loadState())
-	full := strings.Count(m.View(), "\n") + 1
+	full := strings.Count(screen(m), "\n") + 1
 	height := full - 2 // two rows don't fit
 	// Wide enough for each help line to stay on one line.
 	next, _ := m.Update(tea.WindowSizeMsg{Width: lipgloss.Width(" " + advisoryHelp + forkHelp), Height: height})
 	m = asModel(t, next)
 
-	v := m.View()
+	v := screen(m)
 	assert.Equal(t, height, strings.Count(v, "\n")+1, "the screen is exactly the terminal's height")
 	assert.Contains(t, v, "AUTHOR", "the header stays")
 	assert.Contains(t, v, "running 3/3", "the footer stays")
@@ -75,7 +77,7 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 	for range rows {
 		m = key(m, "down")
 	}
-	v = m.View()
+	v = screen(m)
 	assert.Equal(t, height, strings.Count(v, "\n")+1)
 	assert.Contains(t, v, "AUTHOR")
 	assert.Contains(t, v, rows[len(rows)-1].adv.ID, "the selected last row is in view")
@@ -87,14 +89,14 @@ func TestView_ScrollsToFitTheTerminal(t *testing.T) {
 func TestView_HelpWrapsToTheTerminal(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	full := strings.Count(m.View(), "\n") + 1
+	full := strings.Count(screen(m), "\n") + 1
 	height := full - 2
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: height})
 	m = asModel(t, next)
 
-	v := m.View()
+	v := screen(m)
 	assert.Equal(t, height, strings.Count(v, "\n")+1, "the wrapped help counts towards the terminal's height")
-	foot := strings.Split(m.footer(m.loadState()), "\n")
+	foot := strings.Split(ansi.Strip(m.footer(newStyles(), m.loadState())), "\n")
 	require.Greater(t, len(foot), 2, "the help takes more than one line")
 	for _, line := range foot {
 		assert.LessOrEqual(t, lipgloss.Width(line), 100, line)
@@ -130,13 +132,15 @@ func TestScroll(t *testing.T) {
 
 // Review Focus #4: with an empty set the screen is what it was before the
 // release set existed. These lines were captured from the commit before it;
-// only the help lines have changed since, to name the set's keys and follow
-// the selection.
+// since then the help lines have changed, to name the set's keys and follow
+// the selection, and the counts have moved from the footer to a header.
 func TestEmptySetLooksLikeToday(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(screen(m), "\n")
 	want := []string{
+		" ghsa-manager  running 3/3 · queued 0 · fetched 14:00",
+		"",
 		" Q  GHSA                 STATE          REL  BRANCH       PR   AUTHOR          CI                             REVIEWS",
 		" ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  fork ✓  Workflow archive lookup crosses namespaces",
 		"                                             main         #1   mallory-fixer   ✗ red 1h ago                   ",
@@ -146,13 +150,12 @@ func TestEmptySetLooksLikeToday(t *testing.T) {
 		"                                             main         #1                   ✗ red 1h ago                   ",
 		" ·  GHSA-gggg-hhhh-iiii  no fork        0/6    very long title very long title very long title very long t…",
 		"",
-		" running 3/3 · queued 0 · fetched 14:00",
 	}
 	require.Len(t, lines, len(want)+2)
 	assert.Equal(t, want, lines[:len(want)])
 	assert.Equal(t, []string{" " + advisoryHelp, " " + screenHelp}, lines[len(want):])
-	assert.NotContains(t, m.View(), "RELEASE SET")
-	assert.NotContains(t, m.View(), "OTHER DRAFTS")
+	assert.NotContains(t, screen(m), "RELEASE SET")
+	assert.NotContains(t, screen(m), "OTHER DRAFTS")
 }
 
 // The set's rows carry their position and MERGE cell, as status prints them.
@@ -165,7 +168,7 @@ func TestView_SetRows(t *testing.T) {
 		return nil
 	}))
 	m = load(t, m, f)
-	lines := strings.Split(m.View(), "\n")
+	lines := strings.Split(screen(m), "\n")[2:] // below the header
 	want := []string{
 		" RELEASE SET · 2 picked · rehearsal 14:00 (out of date)",
 		" #  Q  GHSA                 STATE          REL  MERGE                       BRANCH       PR   AUTHOR          CI                             REVIEWS",
@@ -200,14 +203,13 @@ func TestMergeColumn(t *testing.T) {
 	m = load(t, m, f)
 	m = runRehearsal(t, m)
 
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, " 1  ·  GHSA-dddd-eeee-ffff  needs CI       0/6  clean ")
 	assert.Contains(t, v, " 2  ·  GHSA-aaaa-bbbb-cccc  needs CI       0/6  collides with 1 ")
-	st := newStyles()
 	merge := strings.Repeat(" ", 48) // under the MERGE cell
-	assert.Equal(t, st.dim.Render(merge+"main: a.go, b.go"), lineAfter(t, v, idA),
+	assert.Equal(t, merge+"main: a.go, b.go", lineAfter(t, v, idA),
 		"one line per failing branch, between the advisory and its PRs")
-	assert.Equal(t, st.dim.Render(merge+"release-4.1: c.go"), lineAfter(t, v, "main: a.go, b.go"))
+	assert.Equal(t, merge+"release-4.1: c.go", lineAfter(t, v, "main: a.go, b.go"))
 	assert.Contains(t, lineAfter(t, v, "release-4.1: c.go"), "main         #1   mallory-fixer")
 	assert.Contains(t, lineAfter(t, v, idD), "main         #1", "a clean entry has no conflict lines")
 
@@ -227,14 +229,14 @@ func TestMergeColumn(t *testing.T) {
 
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 100})
 	m = asModel(t, next)
-	assert.Equal(t, st.dim.Render(merge+"main: a.go,…"), lineAfter(t, m.View(), idA), "trimmed to the terminal width")
+	assert.Equal(t, merge+"main: a.go,…", lineAfter(t, screen(m), idA), "trimmed to the terminal width")
 
 	// A record written since (by the CLI) has the words but not the paths.
 	require.NoError(t, state.Update(m.deps.StatePath, func(s *state.State) error {
 		s.Rehearsal.At = s.Rehearsal.At.Add(time.Minute)
 		return nil
 	}))
-	v = m.View()
+	v = screen(m)
 	assert.Contains(t, v, "collides with 1")
 	assert.NotContains(t, v, "a.go")
 	assert.NotContains(t, v, "c.go")
@@ -246,7 +248,7 @@ func TestSetHeaderFreshnessSkipsPublished(t *testing.T) {
 	// Published since the last fetch pruned the set: the rehearsal skips it.
 	setState(t, m, []string{"GHSA-zzzz-zzzz-zzzz", idD, idA}, "")
 	m = runRehearsal(t, m)
-	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
+	assert.Contains(t, screen(m), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
 }
 
 func TestSetHeaderOlderRun(t *testing.T) {
@@ -258,7 +260,7 @@ func TestSetHeaderOlderRun(t *testing.T) {
 		return nil
 	}))
 	m = load(t, m, f)
-	assert.Contains(t, m.View(), "RELEASE SET · 1 picked · rehearsal 24 Nov 14:00 (out of date)\n")
+	assert.Contains(t, screen(m), "RELEASE SET · 1 picked · rehearsal 24 Nov 14:00 (out of date)\n")
 }
 
 func TestSetHeaderFreshness(t *testing.T) {
@@ -268,16 +270,81 @@ func TestSetHeaderFreshness(t *testing.T) {
 	setState(t, m, []string{idD, idA}, "")
 	m = load(t, m, f)
 	m = runRehearsal(t, m)
-	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
+	assert.Contains(t, screen(m), "RELEASE SET · 2 picked · rehearsal 14:00 (current)\n")
 
 	f.snap = snapshot()
 	f.snap.UpstreamTips = map[string]string{"main": "m1", "release-4.1": "r1"}
 	f.snap.Advisories[0].PRs[1].HeadSHA = old // idA's release-4.1 PR got a new head
 	m = load(t, m, f)
-	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (out of date)\n")
+	assert.Contains(t, screen(m), "RELEASE SET · 2 picked · rehearsal 14:00 (out of date)\n")
 
 	f.snap = snapshot()
 	f.snap.UpstreamTips = map[string]string{"main": "m2", "release-4.1": "r1"}
 	m = load(t, m, f)
-	assert.Contains(t, m.View(), "RELEASE SET · 2 picked · rehearsal 14:00 (current) · upstream moved\n")
+	assert.Contains(t, screen(m), "RELEASE SET · 2 picked · rehearsal 14:00 (current) · upstream moved\n")
+}
+
+func TestView_AltScreenAndTitle(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	v := load(t, newModel(t, f), f).View()
+	assert.True(t, v.AltScreen)
+	assert.Equal(t, "ghsa-manager", v.WindowTitle)
+}
+
+// The header names the upstream on the left and puts the counts against the
+// right edge.
+func TestHeader(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	m.deps.Repo = "owner/repo"
+	m = load(t, m, f)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	m = asModel(t, next)
+	head := strings.Split(screen(m), "\n")[0]
+	assert.True(t, strings.HasPrefix(head, " owner/repo  "), head)
+	assert.True(t, strings.HasSuffix(head, "running 3/3 · queued 0 · fetched 14:00"), head)
+	assert.Equal(t, 79, lipgloss.Width(head))
+
+	m = key(key(key(m, "-"), "-"), "-")
+	assert.Contains(t, strings.Split(screen(m), "\n")[0], "running 3/0 (paused)")
+}
+
+// The status line shows the last thing that happened, not a stack of them.
+func TestStatusLineIsTheLatest(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	next, _ := m.Update(noteMsg("first"))
+	next, _ = asModel(t, next).Update(noteMsg("second"))
+	v := screen(asModel(t, next))
+	assert.NotContains(t, v, "first")
+	assert.Contains(t, v, " second")
+}
+
+// The cursor's row has the strong tint, and the rest of its section the faint
+// one; other sections have none.
+func TestView_TintsTheCursorAndItsSection(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := newModel(t, f)
+	setState(t, m, []string{idD}, "")
+	m = load(t, m, f)
+	sh := m.shades()
+	lines := strings.Split(m.render(), "\n")
+	tinted := func(s string) string {
+		for _, l := range lines {
+			if strings.Contains(ansi.Strip(l), s) {
+				return l
+			}
+		}
+		t.Fatalf("no line contains %q", s)
+		return ""
+	}
+	assert.True(t, strings.HasPrefix(tinted(idD), sh.cursor), "the cursor's row")
+	assert.True(t, strings.HasPrefix(tinted("RELEASE SET"), sh.section), "its section's heading")
+	assert.False(t, strings.HasPrefix(tinted(idA), sh.section), "another section")
+	assert.False(t, strings.HasPrefix(tinted("OTHER DRAFTS"), sh.section))
+
+	next, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
+	light := asModel(t, next)
+	assert.True(t, light.lightBg)
+	assert.NotEqual(t, sh, light.shades(), "the shades follow the terminal's background")
 }

@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -182,14 +183,21 @@ func runCmd(t *testing.T, cmd tea.Cmd) runDoneMsg {
 	return runDoneMsg{}
 }
 
-// flatten runs a command, expanding tea.Batch, and collects the messages.
-// Fetch commands are skipped: they'd call the fakes' Fetch, which is fine, but
-// tick commands would block.
+// flatten runs a command, expanding tea.Batch, and collects the messages. A
+// command that hasn't returned within a moment is a tick (the refresh, or the
+// push box's clock), and is dropped.
 func flatten(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
-	msg := cmd()
+	got := make(chan tea.Msg, 1)
+	go func() { got <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-got:
+	case <-time.After(200 * time.Millisecond):
+		return nil
+	}
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		var out []tea.Msg
 		for _, c := range batch {
@@ -207,22 +215,40 @@ func asModel(t *testing.T, tm tea.Model) Model {
 	return m
 }
 
-func key(m Model, k string) Model {
-	var msg tea.KeyMsg
+// screen is the screen as text, without its styling.
+func screen(m Model) string { return ansi.Strip(m.render()) }
+
+// press is the key press k, as the terminal sends it: a named key, or one
+// character (an upper-case letter with shift).
+func press(k string) tea.KeyPressMsg {
 	switch k {
 	case "down":
-		msg = tea.KeyMsg{Type: tea.KeyDown}
+		return tea.KeyPressMsg{Code: tea.KeyDown}
 	case "up":
-		msg = tea.KeyMsg{Type: tea.KeyUp}
+		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "enter":
-		msg = tea.KeyMsg{Type: tea.KeyEnter}
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
-		msg = tea.KeyMsg{Type: tea.KeyEsc}
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
 	case "space":
-		msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
-	default:
-		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	case "ctrl+c":
+		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	}
+	r := []rune(k)[0]
+	msg := tea.KeyPressMsg{Code: r, Text: k}
+	if r >= 'A' && r <= 'Z' {
+		msg.Code, msg.ShiftedCode, msg.Mod = r+('a'-'A'), r, tea.ModShift
+	}
+	return msg
+}
+
+func key(m Model, k string) Model {
+	msg := press(k)
 	next, _ := m.Update(msg)
 	nm, ok := next.(Model)
 	if !ok {
@@ -275,7 +301,7 @@ func TestNothingToRunIsANote(t *testing.T) {
 	}
 	m = key(m, "c")
 	assert.Empty(t, queueOf(t, m))
-	assert.Contains(t, m.View(), "nothing to run")
+	assert.Contains(t, screen(m), "nothing to run")
 }
 
 // Review Focus 4: a failed refresh keeps the last good snapshot on screen.
@@ -284,18 +310,65 @@ func TestRefreshErrorKeepsTheLastSnapshot(t *testing.T) {
 	m := load(t, newModel(t, f), f)
 	next, _ := m.Update(snapMsg{snap: source.Snapshot{Err: errors.New("API rate limit exceeded")}})
 	m = asModel(t, next)
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, idA)
 	assert.Contains(t, v, "API rate limit exceeded")
 }
 
-func TestStartingARunShowsTouchYubiKey(t *testing.T) {
+func TestStartingARunShowsThePushBox(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 0}
 	m := load(t, newModel(t, f), f)
 	m = key(m, "c")
-	assert.NotContains(t, m.View(), "touch YubiKey", "runs only start after a fresh count")
+	assert.NotContains(t, screen(m), "touch it", "runs only start after a fresh count")
 	m = load(t, m, f)
-	assert.Contains(t, m.View(), "touch YubiKey")
+	v := screen(m)
+	assert.Contains(t, v, "Starting CI for "+idA+"…")
+	assert.Contains(t, v, "If your YubiKey is blinking, touch it.")
+	assert.Contains(t, v, "0:00 so far · gives up after 25:00")
+	assert.Contains(t, v, "esc cancel")
+
+	m = key(m, "l")
+	assert.Contains(t, screen(m), "touch it", "the box shows on the checklist screen too")
+	assert.NotContains(t, screen(m), "esc cancel", "where esc goes back")
+}
+
+// The push box's clock ticks while its start runs, and only then.
+func TestPushBoxClockTicks(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 0}
+	m := key(load(t, newModel(t, f), f), "c")
+	m, cmd := loadCmd(t, m, f)
+	done := runCmd(t, cmd)
+
+	next, tick := m.Update(runTickMsg{since: m.runningSince})
+	assert.NotNil(t, tick, "ticks again while the start runs")
+	_, tick = asModel(t, next).Update(runTickMsg{since: m.runningSince.Add(-time.Minute)})
+	assert.Nil(t, tick, "a tick from an earlier start stops")
+
+	next, _ = m.Update(done)
+	m = asModel(t, next)
+	assert.NotContains(t, screen(m), "touch it")
+	_, tick = m.Update(runTickMsg{since: m.runningSince})
+	assert.Nil(t, tick, "no ticks once it's done")
+}
+
+// esc on the main screen cancels the start under way: what hadn't started
+// records why, and the box goes.
+func TestEscCancelsTheStart(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 0}
+	m := key(load(t, newModel(t, f), f), "c")
+	m, cmd := loadCmd(t, m, f)
+	m = key(m, "esc")
+	assert.Contains(t, screen(m), "stopping the start for "+idA)
+
+	done := runCmd(t, cmd)
+	assert.Empty(t, f.runs, "ghsa-ci.sh doesn't run once cancelled")
+	require.ErrorIs(t, done.err, errStopped)
+	next, _ := m.Update(done)
+	m = asModel(t, next)
+	v := screen(m)
+	assert.NotContains(t, v, "touch it")
+	assert.Contains(t, v, idA+": stopped from the screen")
+	assert.Equal(t, "stopped from the screen", stateOf(t, m).Failures[idA][1])
 }
 
 // Review #1: after a run, nothing more starts until a fresh in-flight count.
@@ -312,7 +385,7 @@ func TestCapWaitsForAFreshCount(t *testing.T) {
 	}})
 	m = asModel(t, next)
 	assert.Empty(t, m.running, "no new start from the stale count")
-	assert.Contains(t, m.View(), "running 3/3")
+	assert.Contains(t, screen(m), "running 3/3")
 }
 
 // Review #4: a red run on the current head and base is re-run through the API;
@@ -361,7 +434,7 @@ func TestStartFailureShowsOnTheRow(t *testing.T) {
 	m = key(m, "c")
 	next, _ := m.Update(runDoneMsg{ghsa: idA, prs: []int{1}, startedAt: now(), err: errors.New("SSH to github.com failed")})
 	m = asModel(t, next)
-	assert.Contains(t, m.View(), "start failed: SSH to github.com failed")
+	assert.Contains(t, screen(m), "start failed: SSH to github.com failed")
 }
 
 // Review #8: an advisory whose runs all failed to start gets no comment.
@@ -436,7 +509,7 @@ func TestRunDoneRecordsFlightsAndFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, s.InFlight, 1)
 	assert.Equal(t, 1, s.InFlight[0].PR)
-	assert.NotContains(t, m.View(), "touch YubiKey")
+	assert.NotContains(t, screen(m), "touch YubiKey")
 
 	next, _ = m.Update(runDoneMsg{ghsa: idA, prs: []int{3}, err: errors.New("SSH to github.com failed")})
 	m = asModel(t, next)
@@ -452,11 +525,11 @@ func TestMakeForkAsksFirst(t *testing.T) {
 		m = key(m, "down")
 	}
 	m = key(m, "f")
-	assert.Contains(t, m.View(), "make a fork for GHSA-gggg-hhhh-iiii? y/n")
+	assert.Contains(t, screen(m), "make a fork for GHSA-gggg-hhhh-iiii? y/n")
 	m = key(m, "n")
 	assert.Empty(t, f.forks)
 	m = key(m, "f")
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_, cmd := m.Update(press("y"))
 	require.NotNil(t, cmd)
 	cmd()
 	assert.Equal(t, []string{"GHSA-gggg-hhhh-iiii"}, f.forks)
@@ -485,7 +558,7 @@ func TestEnterOpensTheSession(t *testing.T) {
 	require.Len(t, f.sessions, 1)
 	assert.Equal(t, idA, f.sessions[0].id)
 	assert.Empty(t, f.opened, "enter doesn't open the browser")
-	assert.Contains(t, m.View(), "Started Claude on "+idA)
+	assert.Contains(t, screen(m), "Started Claude on "+idA)
 }
 
 // c marks an advisory for CI, and unmarks it once it's marked.
@@ -496,7 +569,7 @@ func TestMarkToggles(t *testing.T) {
 	require.Len(t, queueOf(t, m), 1)
 	m = key(m, "c")
 	assert.Empty(t, queueOf(t, m))
-	assert.Contains(t, m.View(), idA+": unmarked")
+	assert.Contains(t, screen(m), idA+": unmarked")
 	m = key(m, "c")
 	assert.Len(t, queueOf(t, m), 1, "and marks it again")
 }
@@ -531,7 +604,7 @@ func TestHelpFollowsTheSelection(t *testing.T) {
 func TestReportNowPostsCurrentResults(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")}) // cursor on GHSA-aaaa, which has runs
+	_, cmd := m.Update(press("R")) // cursor on GHSA-aaaa, which has runs
 	flatten(cmd)
 	assert.Equal(t, []string{idA}, f.reported)
 	assert.Empty(t, f.runs)
@@ -547,11 +620,11 @@ func TestReportNowNeedsARun(t *testing.T) {
 	for range 4 {
 		m = key(m, "down")
 	}
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	next, cmd := m.Update(press("R"))
 	m = asModel(t, next)
 	flatten(cmd)
 	assert.Empty(t, f.reported)
-	assert.Contains(t, m.View(), "no CI has run yet")
+	assert.Contains(t, screen(m), "no CI has run yet")
 }
 
 // R on a queued advisory reports but leaves it queued.
@@ -559,7 +632,7 @@ func TestReportNowKeepsTheQueue(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
 	m = key(m, "c")
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	_, cmd := m.Update(press("R"))
 	flatten(cmd)
 	assert.Equal(t, []string{idA}, f.reported)
 	assert.NotEmpty(t, queueOf(t, m))
@@ -595,12 +668,12 @@ func TestToggleSet(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := load(t, newModel(t, f), f)
 	m = key(m, "down") // idA's main PR
-	before := m.View()
+	before := screen(m)
 	require.NotContains(t, before, "RELEASE SET")
 
 	m = key(m, "p")
 	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, "RELEASE SET · 1 picked")
 	assert.Contains(t, v, "OTHER DRAFTS · 2")
 	rows := m.rows(stateOf(t, m))
@@ -614,7 +687,7 @@ func TestToggleSet(t *testing.T) {
 
 	m = key(m, "p")
 	assert.Empty(t, stateOf(t, m).Set)
-	assert.Equal(t, before, m.View(), "an empty set looks as it did")
+	assert.Equal(t, before, screen(m), "an empty set looks as it did")
 }
 
 func TestMoveInSet(t *testing.T) {
@@ -633,7 +706,7 @@ func TestMoveInSet(t *testing.T) {
 	m.selID, m.selPR = idG, -1
 	m = key(m, "J")
 	assert.Equal(t, []string{idA, idD}, stateOf(t, m).Set)
-	assert.Contains(t, m.View(), idG+" is not in the release set")
+	assert.Contains(t, screen(m), idG+" is not in the release set")
 }
 
 func TestSortCycles(t *testing.T) {
@@ -715,7 +788,7 @@ func TestPruneOnlyOnGoodFetch(t *testing.T) {
 
 	m = load(t, m, f)
 	assert.Equal(t, []string{idA}, stateOf(t, m).Set)
-	assert.Contains(t, m.View(), "GHSA-dddd-eeee-ffff left the release set: no longer a draft")
+	assert.Contains(t, screen(m), "GHSA-dddd-eeee-ffff left the release set: no longer a draft")
 }
 
 // setReport is a rehearsal of [idD, idA] in which idA collides with idD on
@@ -738,7 +811,7 @@ func setReport() rehearse.Report {
 // pressM sends M and returns the model and the command it produced.
 func pressM(t *testing.T, m Model) (Model, tea.Cmd) {
 	t.Helper()
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
+	next, cmd := m.Update(press("M"))
 	return asModel(t, next), cmd
 }
 
@@ -757,27 +830,27 @@ func TestRehearseKey(t *testing.T) {
 	setState(t, m, []string{idD, idA}, "")
 	m, cmd := pressM(t, m)
 	assert.Nil(t, cmd, "before the first snapshot, the set has no advisories")
-	assert.Contains(t, m.View(), "no snapshot yet; wait for the first fetch")
-	assert.NotContains(t, m.View(), "the release set is empty")
+	assert.Contains(t, screen(m), "no snapshot yet; wait for the first fetch")
+	assert.NotContains(t, screen(m), "the release set is empty")
 
 	m = load(t, m, f)
 	setState(t, m, nil, "")
 	m = key(m, "M")
-	assert.Contains(t, m.View(), "the release set is empty")
+	assert.Contains(t, screen(m), "the release set is empty")
 	assert.Empty(t, f.rehearsals)
 
 	setState(t, m, []string{idD, idA}, "")
 	m, cmd = pressM(t, m)
 	require.NotNil(t, cmd)
-	assert.Contains(t, m.View(), "rehearsing…")
+	assert.Contains(t, screen(m), "rehearsing…")
 	m, again := pressM(t, m)
 	assert.Nil(t, again)
-	assert.Contains(t, m.View(), "already rehearsing")
+	assert.Contains(t, screen(m), "already rehearsing")
 
 	next, _ := m.Update(cmd())
 	m = asModel(t, next)
 	assert.Equal(t, [][]string{{idD, idA}}, f.rehearsals, "the set's advisories, in set order")
-	assert.NotContains(t, m.View(), "rehearsing…")
+	assert.NotContains(t, screen(m), "rehearsing…")
 	assert.Equal(t, setReport().Record(), stateOf(t, m).Rehearsal)
 }
 
@@ -785,27 +858,27 @@ func TestReleaseSessionKey(t *testing.T) {
 	f := &fakes{snap: snapshot(), inFlight: 3}
 	m := newModel(t, f)
 	setState(t, m, []string{idD, idA}, "")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	next, cmd := m.Update(press("A"))
 	m = asModel(t, next)
 	assert.Nil(t, cmd, "before the first snapshot, the set has no advisories")
-	assert.Contains(t, m.View(), "no snapshot yet; wait for the first fetch")
-	assert.NotContains(t, m.View(), "the release set is empty")
+	assert.Contains(t, screen(m), "no snapshot yet; wait for the first fetch")
+	assert.NotContains(t, screen(m), "the release set is empty")
 
 	m = load(t, m, f)
 	setState(t, m, nil, "")
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	next, cmd = m.Update(press("A"))
 	m = asModel(t, next)
 	assert.Nil(t, cmd)
-	assert.Contains(t, m.View(), "the release set is empty")
+	assert.Contains(t, screen(m), "the release set is empty")
 	assert.Empty(t, f.releaseSessions)
 
 	setState(t, m, []string{idD, idA}, "")
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	next, cmd = m.Update(press("A"))
 	require.NotNil(t, cmd)
 	next, _ = asModel(t, next).Update(cmd())
 	m = asModel(t, next)
 	assert.Equal(t, [][]string{{idD, idA}}, f.releaseSessions, "the set's advisories, in set order")
-	assert.Contains(t, m.View(), "Started Claude on release-set")
+	assert.Contains(t, screen(m), "Started Claude on release-set")
 }
 
 func TestRehearseFails(t *testing.T) {
@@ -818,7 +891,7 @@ func TestRehearseFails(t *testing.T) {
 	}))
 	m = load(t, m, f)
 	m = runRehearsal(t, m)
-	v := m.View()
+	v := screen(m)
 	assert.Contains(t, v, "fetching main: exit status 128")
 	assert.NotContains(t, v, "rehearsing…")
 	assert.Equal(t, prev, stateOf(t, m).Rehearsal)
@@ -830,9 +903,9 @@ func TestRaisingTheCapStartsAfterAFreshCount(t *testing.T) {
 	m = key(m, "c")
 	m = load(t, m, f)
 	require.Empty(t, m.running, "no slot free at 3/3")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("+")})
+	next, cmd := m.Update(press("+"))
 	m = asModel(t, next)
-	assert.Contains(t, m.View(), "running 3/4")
+	assert.Contains(t, screen(m), "running 3/4")
 	assert.Empty(t, m.running, "starts wait for a fresh count")
 	require.NotNil(t, cmd, "raising the cap fetches a fresh count")
 	_, cmd = loadCmd(t, m, f)
@@ -845,7 +918,7 @@ func TestLoweringTheCapToZeroPausesStarts(t *testing.T) {
 	for range 4 { // one past zero: the cap stops there
 		m = key(m, "-")
 	}
-	assert.Contains(t, m.View(), "running 0/0 (paused)")
+	assert.Contains(t, screen(m), "running 0/0 (paused)")
 	m = key(m, "c")
 	m = load(t, m, f)
 	assert.Empty(t, m.running, "nothing starts at a cap of 0")
@@ -858,7 +931,7 @@ func TestFailedFetchIsTriedAgainSoon(t *testing.T) {
 	failed := snapMsg{snap: source.Snapshot{Err: errors.New("listing jobs of run 1: 502 Server Error")}}
 	next, cmd := m.Update(failed)
 	m = asModel(t, next)
-	assert.Contains(t, m.View(), "502 Server Error (trying again in 30s)")
+	assert.Contains(t, screen(m), "502 Server Error (trying again in 30s)")
 	require.NotNil(t, cmd, "a retry is scheduled")
 	next, cmd = m.Update(failed)
 	m = asModel(t, next)
@@ -867,6 +940,36 @@ func TestFailedFetchIsTriedAgainSoon(t *testing.T) {
 	m = asModel(t, next)
 	require.NotNil(t, cmd, "the retry fetches")
 	m = load(t, m, f)
-	assert.Contains(t, m.View(), idA)
-	assert.NotContains(t, m.View(), "trying again")
+	assert.Contains(t, screen(m), idA)
+	assert.NotContains(t, screen(m), "trying again")
+}
+
+// tab jumps to the next section's first advisory, and shift+tab back, both
+// wrapping; with one section, they stay put.
+func TestTabMovesBetweenSections(t *testing.T) {
+	f := &fakes{snap: snapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	before := selectedRow(t, m)
+	assert.Equal(t, before, selectedRow(t, key(m, "tab")), "one section")
+	assert.NotContains(t, m.help()[1], "tab")
+
+	setState(t, m, []string{idD}, "contributor")
+	m = load(t, m, f)
+	// The set (idD), then the other drafts by contributor: mallory-fixer
+	// (idA), then no PRs yet (gggg). The other drafts' own heading has no rows.
+	at := func(m Model) string { return selectedRow(t, m).adv.ID }
+	assert.Equal(t, idA, at(m), "the cursor stays on idA, now under mallory-fixer")
+	m = key(m, "tab")
+	assert.Equal(t, "GHSA-gggg-hhhh-iiii", at(m))
+	m = key(m, "tab")
+	assert.Equal(t, idD, at(m), "wraps to the top")
+	m = key(m, "down") // idD's PR row: still the set
+	m = key(m, "tab")
+	assert.Equal(t, idA, at(m))
+	assert.Equal(t, -1, selectedRow(t, m).pr, "the advisory's own row")
+	m = key(m, "shift+tab")
+	assert.Equal(t, idD, at(m))
+	m = key(m, "shift+tab")
+	assert.Equal(t, "GHSA-gggg-hhhh-iiii", at(m), "wraps to the bottom")
+	assert.True(t, strings.HasPrefix(m.help()[1], "tab/↑↓ move · "))
 }

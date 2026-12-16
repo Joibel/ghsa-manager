@@ -50,9 +50,18 @@ ghsa-manager status     # print once and exit
 ghsa-manager rehearse   # rehearse the release set's merge and print the result
 ```
 
-The keys follow todaydeck's: the arrow keys move, letters are for actions,
-`enter` opens the work and `b` the browser. The footer shows the keys for the
-selected row, then the keys for the whole screen.
+The screen follows todaydeck's. A header names the upstream and counts the CI
+runs in flight, the queue and the last fetch. The row under the cursor is
+tinted, and so, more faintly, is its section: the release set, the other
+drafts, or a contributor. Below the list, a status line says what last
+happened, then the footer shows the keys for the selected row and the keys for
+the whole screen. The arrow keys move, letters are for actions, `enter` opens
+the work and `b` the browser.
+
+While ghsa-ci.sh starts an advisory's CI, a box above the status line says so,
+with a clock: it pushes over SSH, so if your YubiKey is blinking, touch it.
+`esc` on the main screen cancels the start. PRs it had already started carry
+on; the rest show "stopped from the screen" until you mark the advisory again.
 
 On an advisory or one of its PR rows: `enter` open the advisory's Claude
 session · `b` open the advisory, or the PR on a PR row, in the browser · `c`
@@ -61,7 +70,8 @@ clear stuck runs · `R` post the current CI results now (no re-run) · `l` open
 the release checklist · `p` add to or remove from the release set · `K`/`J`
 move up or down in the set · `f` make a fork.
 
-Anywhere on the main screen: `↑`/`↓` move · `+`/`-` raise or lower the cap on
+Anywhere on the main screen: `↑`/`↓` move · `tab`/`shift+tab` jump to the
+next or previous section · `esc` cancel the CI start under way · `+`/`-` raise or lower the cap on
 CI runs at once (from `--max-runs`, default 3; 0 pauses new starts) · `S`
 cycle the sort · `M` rehearse the set's merge · `A` open the release set's
 Claude session · `r` refresh · `q` quit.

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/Joibel/ghsa-manager/internal/model"
 	"github.com/Joibel/ghsa-manager/internal/render"
@@ -51,7 +51,7 @@ func (m Model) checklist(a model.Advisory) model.Checklist {
 }
 
 // listKey handles a key on the checklist screen.
-func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+func (m Model) listKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	a, ok := m.advisory(m.listID)
 	if !ok {
 		m.listID = ""
@@ -62,13 +62,13 @@ func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
-	case "esc", "q":
+	case keyEsc, "q":
 		m.listID = ""
-	case "up":
+	case keyUp:
 		m.listCursor = max(0, m.listCursor-1)
-	case "down":
+	case keyDown:
 		m.listCursor = min(len(lines)-1, m.listCursor+1)
-	case " ":
+	case "space":
 		line, now := lines[m.listCursor], m.deps.Now()
 		m.updateState(func(s *state.State) error {
 			c := s.Checks[a.ID]
@@ -82,7 +82,7 @@ func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		} else {
 			m.confirmCVE = true
 		}
-	case "enter":
+	case keyEnter:
 		return m, m.openSession(a)
 	case "r":
 		return m, m.fetch()
@@ -91,7 +91,7 @@ func (m Model) listKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 // confirmCVERequest answers the CVE request's y/n prompt.
-func (m Model) confirmCVERequest(msg tea.KeyMsg) (Model, tea.Cmd) {
+func (m Model) confirmCVERequest(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	m.confirmCVE = false
 	if msg.String() != "y" {
 		return m, nil
@@ -134,7 +134,6 @@ func (m Model) checklistView(st styles, a model.Advisory, cl model.Checklist, c 
 			text = fmt.Sprintf(" %s %-12s %s", stateMark(st, r.State), l.item, detail)
 		}
 		if i == cursor {
-			text = st.selected.Render(text)
 			first, last = len(body), len(body)+len(more)
 		}
 		body = append(body, text)
