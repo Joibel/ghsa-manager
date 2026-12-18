@@ -54,12 +54,24 @@ func upstreamHead(f *fixture, branch string) string {
 
 func TestEntries(t *testing.T) {
 	set := []model.Advisory{
-		{ID: ghsa2, Fork: forkOf(ghsa2), PRs: []model.FixPR{{Number: 7, Base: "release-4.0"}, {Number: 3, Base: "main"}}},
+		{ID: ghsa2, Fork: forkOf(ghsa2), PRRepo: forkOf(ghsa2), PRs: []model.FixPR{{Number: 7, Base: "release-4.0"}, {Number: 3, Base: "main"}}},
 		{ID: ghsa1},
 	}
 	assert.Equal(t, []Entry{
 		{GHSA: ghsa2, Fork: forkOf(ghsa2), PRs: []PR{{Number: 7, Base: "release-4.0"}, {Number: 3, Base: "main"}}},
 		{GHSA: ghsa1},
+	}, Entries(set))
+}
+
+// A low advisory fixed in public merges its open upstream PRs, fetched from the
+// upstream; a merged one is already there.
+func TestEntries_Public(t *testing.T) {
+	set := []model.Advisory{{
+		ID: ghsa1, Severity: model.SeverityLow, Fork: forkOf(ghsa1), PRRepo: "example/upstream",
+		PRs: []model.FixPR{{Number: 12345, Base: "main", Public: true}, {Number: 12347, Base: "release-4.1", Public: true, Merged: true}},
+	}}
+	assert.Equal(t, []Entry{
+		{GHSA: ghsa1, Fork: "example/upstream", PRs: []PR{{Number: 12345, Base: "main"}}},
 	}, Entries(set))
 }
 

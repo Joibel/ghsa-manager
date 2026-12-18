@@ -3,7 +3,8 @@
 A terminal UI for working through a repository's **draft GitHub security
 advisories**. For every draft advisory, it shows:
 
-- its temporary private fork, if it has one;
+- its temporary private fork, if it has one, or for a low advisory its public
+  fix PRs (see "Low advisories, in public");
 - the open fix PRs and the branches they target;
 - each PR's latest CI run in a private mirror (temporary private forks can't
   run GitHub Actions), with a warning when a green run's tested base can't be
@@ -103,6 +104,35 @@ otherwise; it can request a CVE with
 `ghsa-manager request-cve --upstream <upstream> --mirror <mirror> <GHSA>`
 (the TUI's own repositories), and must never comment on, publish or change
 the state of the advisory.
+
+## Low advisories, in public
+
+A low-severity advisory's fix is worked on in public: an ordinary PR on the
+upstream, where the upstream's own CI runs it, not a PR in a temporary private
+fork. ghsa-manager finds these PRs from links to them in the advisory's
+comments, so post one once the PR is open (for example, "Fix opened as a
+draft PR on main, labelled for cherry-pick to 4.0 and 4.1: <PR URL>"). The
+advisory itself stays private until it's published.
+
+- A low advisory with no linked PR shows `no public PR`. One that still has a
+  fork shows `move public` and keeps showing the fork's PRs until a public PR
+  is linked. From then on, only the public PRs count. `f` never makes a fork
+  for a low advisory.
+- Once it's fixed in public, its fork cell reads `public`. Its PRs show the
+  upstream's CI, judged the same way as the mirror's. A merged PR shows
+  `✓ merged` and counts as green and approved. A PR closed without merging is
+  left out.
+- Upstream CI runs on every push, so `c`, `t`/`B`, `x` and `R` don't act on
+  these advisories, and their runs don't count against the cap.
+- A `cherry-pick/X.Y` label on a public PR covers `release-X.Y` in the
+  checklist's branches item.
+- The rehearsal fetches open public PRs from the upstream. Merged ones are
+  already there.
+- The advisory's Claude session may push a branch to your own fork and open a
+  draft PR, labelled for cherry-pick, after you agree in the chat. The PR and
+  its commits describe a plain bug fix: never the GHSA ID, the reporter, the
+  proof of concept or a link to the advisory. The session never comments on
+  the advisory, so it gives you the linking comment to post.
 
 ## The release set
 

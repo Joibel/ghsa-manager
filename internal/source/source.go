@@ -1,12 +1,16 @@
-// Package source assembles the draft advisories, their forks' fix PRs and
-// reviews, and each PR's mirror CI into a snapshot.
+// Package source assembles the draft advisories, their fix PRs and reviews, and
+// each PR's CI into a snapshot. A fork's PRs run CI in the mirror; a low
+// advisory's public PRs, linked from its comments, run it upstream.
 package source
 
 import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,12 +44,20 @@ type Snapshot struct {
 type Source struct {
 	c     *github.Client
 	facts *mirror.Facts
-	repos gh.Repos
+	// upstreamFacts reads the upstream's own CI, for fixes made in public.
+	upstreamFacts *mirror.Facts
+	// pullLink matches a link to one of the upstream's PRs.
+	pullLink *regexp.Regexp
+	repos    gh.Repos
 }
 
-// New returns a Source reading repos' advisories with c and mirror CI with facts.
+// New returns a Source reading repos' advisories with c and mirror CI with
+// facts. It reads the upstream's CI for public fixes the same way.
 func New(c *github.Client, facts *mirror.Facts, repos gh.Repos) *Source {
-	return &Source{c: c, facts: facts, repos: repos}
+	return &Source{
+		c: c, facts: facts, upstreamFacts: facts.For(repos.Upstream), repos: repos,
+		pullLink: regexp.MustCompile(`(?i)https://github\.com/` + regexp.QuoteMeta(repos.Upstream.String()) + `/pull/(\d+)\b`),
+	}
 }
 
 // Fetch reads every draft advisory. recordedBases maps a mirror branch to the
@@ -135,10 +147,24 @@ func (s *Source) advisory(ctx context.Context, d *github.SecurityAdvisory, recor
 	for _, c := range d.CreditsDetailed {
 		a.Credits = append(a.Credits, model.Credit{User: c.GetUser().GetLogin(), Type: c.GetType(), State: c.GetState()})
 	}
-	if d.PrivateFork == nil {
+	a.Severity = d.GetSeverity()
+	a.Fork = d.PrivateFork.GetFullName()
+	if a.Public() {
+		prs, err := s.publicPRs(ctx, a.ID, upstream)
+		if err != nil {
+			return a, err
+		}
+		if len(prs) > 0 {
+			// Once fixed in public, the fork's PRs no longer count.
+			a.PRs, a.PRRepo = prs, s.repos.Upstream.String()
+			sortPRs(a.PRs)
+			return a, nil
+		}
+	}
+	if a.Fork == "" {
 		return a, nil
 	}
-	a.Fork = d.PrivateFork.GetFullName()
+	a.PRRepo = a.Fork
 	owner, repo, ok := strings.Cut(a.Fork, "/")
 	if !ok {
 		return a, fmt.Errorf("%s: unexpected fork name %q", a.ID, a.Fork)
@@ -156,8 +182,109 @@ func (s *Source) advisory(ctx context.Context, d *github.SecurityAdvisory, recor
 		}
 		a.PRs = append(a.PRs, pr)
 	}
-	sort.Slice(a.PRs, func(i, j int) bool { return branchOrder(a.PRs[i].Base) < branchOrder(a.PRs[j].Base) })
+	sortPRs(a.PRs)
 	return a, nil
+}
+
+// sortPRs puts main's PR first, then release branches newest first, and a
+// branch's PRs by number.
+func sortPRs(prs []model.FixPR) {
+	sort.SliceStable(prs, func(i, j int) bool {
+		if bi, bj := branchOrder(prs[i].Base), branchOrder(prs[j].Base); bi != bj {
+			return bi < bj
+		}
+		return prs[i].Number < prs[j].Number
+	})
+}
+
+// advisoryComment is the part of an advisory comment the source reads.
+type advisoryComment struct {
+	Body string `json:"body"`
+}
+
+// publicPRs returns the upstream PRs linked from the advisory's comments, open
+// or merged; a PR closed without merging is left out. Their CI is the
+// upstream's own. go-github has no advisory-comments methods, so it sends the
+// request itself.
+func (s *Source) publicPRs(ctx context.Context, id string, upstream *baseCache) ([]model.FixPR, error) {
+	url := fmt.Sprintf("repos/%s/security-advisories/%s/comments?per_page=100", s.repos.Upstream, id)
+	req, err := s.c.NewRequest(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s: building the comments request: %w", id, err)
+	}
+	var comments []advisoryComment
+	if _, err = s.c.Do(req, &comments); err != nil {
+		return nil, fmt.Errorf("%s: listing comments: %w", id, err)
+	}
+	var numbers []int
+	for _, c := range comments {
+		for _, m := range s.pullLink.FindAllStringSubmatch(c.Body, -1) {
+			n, err := strconv.Atoi(m[1])
+			if err == nil && !slices.Contains(numbers, n) {
+				numbers = append(numbers, n)
+			}
+		}
+	}
+	up := s.repos.Upstream
+	var out []model.FixPR
+	for _, n := range numbers {
+		p, _, err := s.c.PullRequests.Get(ctx, up.Owner, up.Name, n)
+		if err != nil {
+			return nil, fmt.Errorf("%s: reading public PR #%d: %w", id, n, err)
+		}
+		if p.GetState() == "closed" && !p.GetMerged() {
+			continue
+		}
+		pr, err := s.publicPR(ctx, id, p, upstream)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pr)
+	}
+	return out, nil
+}
+
+// cherryPickLabel is the upstream's label asking for a cherry-pick to
+// release-X.Y: cherry-pick/X.Y.
+const cherryPickLabel = "cherry-pick/"
+
+func (s *Source) publicPR(ctx context.Context, id string, p *github.PullRequest, upstream *baseCache) (model.FixPR, error) {
+	pr := model.FixPR{
+		Number: p.GetNumber(), Base: p.GetBase().GetRef(), HeadSHA: p.GetHead().GetSHA(),
+		URL: p.GetHTMLURL(), Title: p.GetTitle(), Author: p.GetUser().GetLogin(),
+		CreatedAt: p.GetCreatedAt().Time, Public: true, Merged: p.GetMerged(),
+	}
+	for _, l := range p.Labels {
+		if xy, ok := strings.CutPrefix(l.GetName(), cherryPickLabel); ok && xy != "" {
+			pr.CherryPicks = append(pr.CherryPicks, "release-"+xy)
+		}
+	}
+	up := s.repos.Upstream
+	var err error
+	if pr.Reviews, err = s.reviews(ctx, id, up.Owner, up.Name, pr.Number); err != nil {
+		return pr, err
+	}
+	tip, err := upstream.tip(ctx, pr.Base)
+	if err != nil || pr.Merged {
+		return pr, err
+	}
+	if pr.CI, err = s.upstreamFacts.LatestCIForHead(ctx, pr.HeadSHA, tip); err != nil {
+		return pr, fmt.Errorf("%s: %w", id, err)
+	}
+	return pr, nil
+}
+
+// reviews lists a PR's reviews, oldest first.
+func (s *Source) reviews(ctx context.Context, id, owner, repo string, number int) ([]model.Review, error) {
+	reviews, _, err := s.c.PullRequests.ListReviews(ctx, owner, repo, number, &github.ListOptions{PerPage: 100})
+	if err != nil {
+		return nil, fmt.Errorf("%s: listing reviews of #%d: %w", id, number, err)
+	}
+	out := make([]model.Review, 0, len(reviews))
+	for _, r := range reviews {
+		out = append(out, model.Review{User: r.GetUser().GetLogin(), State: r.GetState(), CommitID: r.GetCommitID()})
+	}
+	return out, nil
 }
 
 // cvss returns the advisory's vector and score: CVSS v4, then v3, then the
@@ -218,12 +345,9 @@ func (s *Source) fixPR(ctx context.Context, id, owner, repo string, p *github.Pu
 		URL: p.GetHTMLURL(), Title: p.GetTitle(), Author: p.GetUser().GetLogin(),
 		CreatedAt: p.GetCreatedAt().Time,
 	}
-	reviews, _, err := s.c.PullRequests.ListReviews(ctx, owner, repo, pr.Number, &github.ListOptions{PerPage: 100})
-	if err != nil {
-		return pr, fmt.Errorf("%s: listing reviews of #%d: %w", id, pr.Number, err)
-	}
-	for _, r := range reviews {
-		pr.Reviews = append(pr.Reviews, model.Review{User: r.GetUser().GetLogin(), State: r.GetState(), CommitID: r.GetCommitID()})
+	var err error
+	if pr.Reviews, err = s.reviews(ctx, id, owner, repo, pr.Number); err != nil {
+		return pr, err
 	}
 	tip, err := bases.tip(ctx, pr.Base)
 	if err != nil {

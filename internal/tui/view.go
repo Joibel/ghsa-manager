@@ -35,9 +35,9 @@ func statusStyle(st styles, s model.Status) lipgloss.Style {
 	switch s {
 	case model.Ready:
 		return st.good
-	case model.NoFork:
+	case model.NoFork, model.NoPublicPR:
 		return st.bad
-	case model.NeedsCI, model.NeedsReview, model.ChecklistOpen:
+	case model.NeedsCI, model.NeedsReview, model.ChecklistOpen, model.MovePublic:
 		return st.warn
 	case model.ForkNoPRs:
 		return st.dim

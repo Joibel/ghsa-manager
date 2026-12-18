@@ -1059,3 +1059,61 @@ func TestPRRowsShowTheirQueueState(t *testing.T) {
 	// the fork cell.
 	assert.Contains(t, screen(m), "\n"+strings.Repeat(" ", 28)+"queued for CI"+strings.Repeat(" ", 76-28-13)+"release-4.0  #3 ")
 }
+
+// publicSnapshot is snapshot with two low advisories: GHSA-pppp-pppp-pppp is
+// fixed in public, and GHSA-ffff-ffff-ffff has no fork and no public PR. They
+// sort after the others, in this order.
+func publicSnapshot() source.Snapshot {
+	snap := snapshot()
+	snap.Advisories = append(snap.Advisories,
+		model.Advisory{ID: "GHSA-pppp-pppp-pppp", Severity: model.SeverityLow, URL: "https://adv/p", PRRepo: "o/up",
+			PRs: []model.FixPR{{Number: 12345, Base: "main", HeadSHA: h1, Public: true, URL: "https://pr/p1"}}},
+		model.Advisory{ID: "GHSA-ffff-ffff-ffff", Severity: model.SeverityLow, URL: "https://adv/f"},
+	)
+	return snap
+}
+
+// selectID moves the cursor down to the advisory row of id.
+func selectID(t *testing.T, m Model, id string) Model {
+	t.Helper()
+	for range 20 {
+		if r := selectedRow(t, m); r.kind == rowAdvisory && r.adv.ID == id {
+			return m
+		}
+		m = key(m, "down")
+	}
+	require.FailNow(t, "no row for "+id)
+	return m
+}
+
+// An advisory fixed in public runs CI upstream: the CI keys say so and change
+// nothing, and its help leaves them out.
+func TestPublicAdvisoryHasNoCIKeys(t *testing.T) {
+	f := &fakes{snap: publicSnapshot(), inFlight: 0}
+	m := load(t, newModel(t, f), f)
+	m = selectID(t, m, "GHSA-pppp-pppp-pppp")
+	assert.Equal(t, []string{publicHelp, screenHelp}, m.help())
+	for _, k := range []string{"c", "t", "B", "R", "x"} {
+		m = key(m, k)
+		assert.Contains(t, screen(m), "GHSA-pppp-pppp-pppp is fixed in public: its CI runs upstream on every push", k)
+	}
+	assert.Empty(t, queueOf(t, m))
+	assert.Empty(t, f.reported)
+	m = key(m, "down") // its PR row
+	assert.Equal(t, []string{publicPRHelp, screenHelp}, m.help())
+	key(m, "b")
+	assert.Equal(t, []string{"https://pr/p1"}, f.opened)
+}
+
+// A low advisory is never offered a fork.
+func TestLowAdvisoryGetsNoFork(t *testing.T) {
+	f := &fakes{snap: publicSnapshot(), inFlight: 3}
+	m := load(t, newModel(t, f), f)
+	m = selectID(t, m, "GHSA-ffff-ffff-ffff")
+	assert.Equal(t, []string{advisoryHelp, screenHelp}, m.help())
+	m = key(m, "f")
+	assert.Empty(t, m.confirmFork)
+	assert.Contains(t, screen(m), "GHSA-ffff-ffff-ffff is low severity: its fix goes in a public PR, not a fork")
+	assert.Contains(t, screen(m), "no public PR")
+	assert.Empty(t, f.forks)
+}

@@ -47,6 +47,11 @@ func TestFreshness(t *testing.T) {
 	gone[0].PRs = advs[0].PRs[:1]
 	assert.Equal(t, OutOfDate, r.Freshness(set, gone), "PR gone")
 
+	merged := append([]Advisory(nil), advs...)
+	merged[1].PRs = append([]FixPR{}, advs[1].PRs...)
+	merged[1].PRs = append(merged[1].PRs, FixPR{Number: 12345, Base: "release-4.0", HeadSHA: "fff", Public: true, Merged: true})
+	assert.Equal(t, Current, r.Freshness(set, merged), "a merged PR isn't rehearsed")
+
 	other := append([]Advisory(nil), advs...)
 	other[2].PRs = []FixPR{{Number: 1, Base: "main", HeadSHA: "changed"}}
 	assert.Equal(t, Current, r.Freshness(set, other), "advisories outside the set do not matter")

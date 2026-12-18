@@ -169,6 +169,9 @@ func branchText(st styles, r model.ItemResult, branch string) string {
 	switch {
 	case bl.PR != 0:
 		mark, detail = stateMark(st, model.ItemDone), fmt.Sprintf("#%d", bl.PR)
+		if bl.CherryPick {
+			detail += " (cherry-pick label)"
+		}
 		if !r.Expected[branch] {
 			detail += " (not expected)"
 		}
@@ -245,7 +248,11 @@ func branchesSummary(r model.ItemResult) string {
 		switch {
 		case !r.Expected[bl.Branch]:
 		case bl.PR != 0:
-			parts = append(parts, fmt.Sprintf("%s #%d ✓", bl.Branch, bl.PR))
+			pick := ""
+			if bl.CherryPick {
+				pick = " cherry-pick"
+			}
+			parts = append(parts, fmt.Sprintf("%s #%d%s ✓", bl.Branch, bl.PR, pick))
 		case bl.Waived:
 			parts = append(parts, bl.Branch+" waived")
 		default:

@@ -281,6 +281,61 @@ func TestPrompt(t *testing.T) {
 	assert.True(t, strings.HasSuffix(p, "Then ask Alan what to work on."), p)
 }
 
+// publicRule starts the rules a low advisory's prompt adds.
+const publicRule = "This advisory is low severity, so its fix goes in an ordinary public PR"
+
+func TestPromptPublic(t *testing.T) {
+	_, o := setup(t)
+	a := advisory()
+	a.Severity = model.SeverityLow
+	a.PRs = []model.FixPR{{
+		Number: 12345, Base: "main", Public: true, CherryPicks: []string{"release-4.1", "release-4.0"},
+		URL: "https://github.com/argoproj/argo-workflows/pull/12345", Title: "SECRET-PR",
+	}}
+	p := session.Prompt(o, a, open)
+	for _, want := range []string{
+		"The advisory is low severity, so its fix is worked on in public",
+		"Its fix PRs are public upstream PRs, https://github.com/argoproj/argo-workflows/pull/12345 " +
+			"(base main, labelled for cherry-pick to release-4.1 and release-4.0).",
+		"For that PR only, these rules loosen the ones above:",
+		publicRule,
+		"Only after Alan agrees in this chat, push a branch to Alan's own fork of argoproj/argo-workflows",
+		"Never push to argoproj/argo-workflows itself.",
+		"never the GHSA ID, the reporter, the proof of concept or any link to the advisory",
+		"give Alan a one-line comment to post on the advisory",
+		"Never post comments on the advisory",
+		cvss4Rule,
+		creditRule,
+	} {
+		assert.Contains(t, p, want)
+	}
+	for _, not := range []string{"embargoed", "SECRET-TITLE", "SECRET-BODY", "SECRET-PR", a.Fork} {
+		assert.NotContains(t, p, not)
+	}
+}
+
+// A low advisory still in its fork is told to move public.
+func TestPromptMovePublic(t *testing.T) {
+	_, o := setup(t)
+	a := advisory()
+	a.Severity = model.SeverityLow
+	p := session.Prompt(o, a, open)
+	assert.Contains(t, p, "Its fix is still in its temporary private fork, "+a.Fork)
+	assert.Contains(t, p, "As a low advisory, it should move to a public PR on the upstream.")
+	assert.Contains(t, p, a.PRs[0].URL+" (base main)")
+	assert.Contains(t, p, publicRule)
+}
+
+// Only low advisories get the public rules.
+func TestPromptNotPublic(t *testing.T) {
+	_, o := setup(t)
+	a := advisory()
+	a.Severity = "medium"
+	p := session.Prompt(o, a, open)
+	assert.Contains(t, p, "It is embargoed security work")
+	assert.NotContains(t, p, publicRule)
+}
+
 func TestSessionIDStable(t *testing.T) {
 	id := session.SessionID(upstream, ghsa)
 	assert.Equal(t, id, session.SessionID(upstream, ghsa))

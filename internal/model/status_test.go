@@ -58,6 +58,48 @@ func TestAdvisoryStatus(t *testing.T) {
 	}
 }
 
+func public(p FixPR) FixPR {
+	p.Public = true
+	return p
+}
+
+// A low advisory is fixed in public: it needs a public PR, not a fork, and its
+// fork's PRs don't count.
+func TestAdvisoryStatus_Low(t *testing.T) {
+	low := func(fork string, prs ...FixPR) Advisory {
+		return Advisory{ID: "GHSA-a", Severity: SeverityLow, Fork: fork, PRs: prs}
+	}
+	merged := public(pr("release-4.1", CI{}))
+	merged.Merged = true
+	tests := []struct {
+		name string
+		adv  Advisory
+		want Status
+	}{
+		{"no fork, no public PR", low(""), NoPublicPR},
+		{"a fork without PRs", low("o/r"), MovePublic},
+		{"a fork's green, approved PRs still move public", low("o/r", pr("main", green(), approved("alice", headSHA))), MovePublic},
+		{"a public PR without CI needs CI", low("", public(pr("main", CI{}, approved("alice", headSHA)))), NeedsCI},
+		{"a green public PR needs review", low("", public(pr("main", green()))), NeedsReview},
+		{"a green, approved public PR is ready, fork or not", low("o/r", public(pr("main", green(), approved("alice", headSHA)))), Ready},
+		{"a merged PR counts as green and approved", low("", public(pr("main", green(), approved("alice", headSHA))), merged), Ready},
+		{"a medium advisory with no fork still needs one", Advisory{ID: "GHSA-a", Severity: "medium"}, NoFork},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.adv.Status())
+		})
+	}
+}
+
+func TestMergedPR(t *testing.T) {
+	p := public(pr("main", CI{State: CIRed, RunHeadSHA: oldSHA}, changes("bob", headSHA)))
+	p.Merged = true
+	assert.True(t, p.GreenOnHead())
+	assert.True(t, p.ApprovedOnHead())
+	assert.False(t, p.BlockedOnHead())
+}
+
 func TestClassifyRun(t *testing.T) {
 	tests := []struct {
 		name, conclusion, recorded, merged string

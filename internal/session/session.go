@@ -177,12 +177,19 @@ func isDir(p string) bool {
 }
 
 // Prompt is a new session's first message: where the advisory's work is, what
-// the checklist still needs, and the rules for embargoed work. It never
-// contains the advisory's title or description.
+// the checklist still needs, and the rules for embargoed work, loosened for a
+// low advisory's public fix. It never contains the advisory's title or
+// description.
 func Prompt(o *Opener, a model.Advisory, open []model.Item) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "This session is for the draft security advisory %s on %s: %s\n", a.ID, o.Upstream, a.URL)
-	b.WriteString("It is embargoed security work, and this session may be resumed over several days.\n")
+	if a.Public() {
+		b.WriteString("It is security work, and this session may be resumed over several days. " +
+			"The advisory is low severity, so its fix is worked on in public, " +
+			"but the advisory itself stays private until it's published.\n")
+	} else {
+		b.WriteString("It is embargoed security work, and this session may be resumed over several days.\n")
+	}
 	writeForkAndPRs(&b, "", a)
 	if len(open) > 0 {
 		names := make([]string, len(open))
@@ -194,6 +201,9 @@ func Prompt(o *Opener, a model.Advisory, open []model.Item) string {
 		b.WriteString("Every item of its release checklist is done or waived.\n")
 	}
 	writeRules(&b, o, a.ID)
+	if a.Public() {
+		writePublicRules(&b, o)
+	}
 	b.WriteString("\nStart by getting your bearings: read the advisory, its fix PRs and the state of this checkout. " +
 		"Then ask Alan what to work on.")
 	return b.String()
@@ -202,18 +212,36 @@ func Prompt(o *Opener, a model.Advisory, open []model.Item) string {
 // writeForkAndPRs writes a's fork and fix PR links, each line starting with
 // indent.
 func writeForkAndPRs(b *strings.Builder, indent string, a model.Advisory) {
-	if a.Fork != "" {
+	switch {
+	case a.FixedInPublic():
+	case a.Fork != "" && a.Public():
+		fmt.Fprintf(b, "%sIts fix is still in its temporary private fork, %s: https://github.com/%s\n", indent, a.Fork, a.Fork)
+		fmt.Fprintf(b, "%sAs a low advisory, it should move to a public PR on the upstream.\n", indent)
+	case a.Fork != "":
 		fmt.Fprintf(b, "%sIts temporary private fork is %s: https://github.com/%s\n", indent, a.Fork, a.Fork)
-	} else {
+	case a.Public():
+		fmt.Fprintf(b, "%sIt has no public fix PR yet.\n", indent)
+	default:
 		fmt.Fprintf(b, "%sIt has no temporary private fork yet.\n", indent)
 	}
 	if len(a.PRs) > 0 {
 		prs := make([]string, len(a.PRs))
 		for i, p := range a.PRs {
-			prs[i] = fmt.Sprintf("%s (base %s)", p.URL, p.Base)
+			prs[i] = fmt.Sprintf("%s (base %s", p.URL, p.Base)
+			if len(p.CherryPicks) > 0 {
+				prs[i] += ", labelled for cherry-pick to " + strings.Join(p.CherryPicks, " and ")
+			}
+			if p.Merged {
+				prs[i] += ", merged"
+			}
+			prs[i] += ")"
 		}
-		fmt.Fprintf(b, "%sIts fix PRs are %s.\n", indent, strings.Join(prs, ", "))
-	} else {
+		kind := ""
+		if a.FixedInPublic() {
+			kind = "public upstream PRs, "
+		}
+		fmt.Fprintf(b, "%sIts fix PRs are %s%s.\n", indent, kind, strings.Join(prs, ", "))
+	} else if !a.Public() {
 		fmt.Fprintf(b, "%sIt has no fix PRs yet.\n", indent)
 	}
 }
@@ -234,6 +262,22 @@ func writeRules(b *strings.Builder, o *Opener, ghsa string) {
 	b.WriteString("Never put advisory details anywhere outside GitHub's private surfaces (the advisory and its " +
 		"temporary private fork) and this session.\n")
 	fmt.Fprintf(b, "Work only in this checkout, and never push to the public upstream, %s.\n", o.Upstream)
+}
+
+// writePublicRules writes the rules for a low advisory, whose fix is worked
+// on in public. They loosen the rules above for the fix's PR only.
+func writePublicRules(b *strings.Builder, o *Opener) {
+	b.WriteString("\nThis advisory is low severity, so its fix goes in an ordinary public PR on " + o.Upstream.String() +
+		", not in the temporary private fork. For that PR only, these rules loosen the ones above:\n")
+	fmt.Fprintf(b, "- Only after Alan agrees in this chat, push a branch to Alan's own fork of %s and open a "+
+		"draft PR against main, labelled `cherry-pick/X.Y` for each release-X.Y branch the fix needs. "+
+		"Never push to %s itself.\n", o.Upstream, o.Upstream)
+	b.WriteString("- The PR, its commits and its branch name describe the bug and the fix plainly, as an ordinary " +
+		"bug fix: never the GHSA ID, the reporter, the proof of concept or any link to the advisory.\n")
+	b.WriteString("- ghsa-manager finds the PR from a comment on the advisory that links to it. Once the PR is open, " +
+		"give Alan a one-line comment to post on the advisory, such as " +
+		"\"Fix opened as a draft PR on main, labelled for cherry-pick to 4.0 and 4.1: <PR URL>\".\n")
+	b.WriteString("- Everything else about the advisory stays private, as above.\n")
 }
 
 // repoFlags are the flags naming ghsa-manager's repositories, for the

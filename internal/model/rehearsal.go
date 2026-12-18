@@ -34,7 +34,8 @@ const (
 // Freshness is NotRun for a nil record. It is OutOfDate when the record's
 // order differs from set, or when the set's current PRs (by HeadKey and
 // HeadSHA, from advs) differ in any way from the recorded heads, including a
-// PR added or gone and a set advisory missing from advs. Otherwise Current.
+// PR added or gone and a set advisory missing from advs. A merged public PR
+// isn't rehearsed, so it doesn't count. Otherwise Current.
 func (r *Rehearsal) Freshness(set []string, advs []Advisory) Freshness {
 	if r == nil {
 		return NotRun
@@ -49,7 +50,9 @@ func (r *Rehearsal) Freshness(set []string, advs []Advisory) Freshness {
 			return OutOfDate
 		}
 		for _, p := range advs[i].PRs {
-			heads[HeadKey(id, p.Number)] = p.HeadSHA
+			if !p.Merged {
+				heads[HeadKey(id, p.Number)] = p.HeadSHA
+			}
 		}
 	}
 	if !maps.Equal(heads, r.Heads) {

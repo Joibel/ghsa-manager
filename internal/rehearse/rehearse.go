@@ -12,26 +12,32 @@ import (
 	"github.com/Joibel/ghsa-manager/internal/model"
 )
 
-// PR is one fix PR to merge: its number in the advisory's fork and the upstream
-// branch it targets.
+// PR is one fix PR to merge: its number in the repository its advisory's PRs
+// are in, and the upstream branch it targets.
 type PR struct {
 	Base   string
 	Number int
 }
 
 // Entry is one advisory of the release set: releasing it merges all its PRs.
+// Fork is the repository its PRs are in: its private fork, or the upstream once
+// it's fixed in public.
 type Entry struct {
 	GHSA, Fork string
 	PRs        []PR
 }
 
 // Entries turns the release set into rehearsal entries, keeping the set's order
-// and each advisory's PR order.
+// and each advisory's PR order. A merged public PR is already upstream, so it's
+// left out.
 func Entries(set []model.Advisory) []Entry {
 	out := make([]Entry, 0, len(set))
 	for _, a := range set {
-		e := Entry{GHSA: a.ID, Fork: a.Fork}
+		e := Entry{GHSA: a.ID, Fork: a.PRRepo}
 		for _, p := range a.PRs {
+			if p.Merged {
+				continue
+			}
 			e.PRs = append(e.PRs, PR{Number: p.Number, Base: p.Base})
 		}
 		out = append(out, e)

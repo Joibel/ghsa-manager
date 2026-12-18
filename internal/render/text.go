@@ -37,8 +37,11 @@ func CountText(cl model.Checklist) string {
 	return fmt.Sprintf("%d/%d", done, total)
 }
 
-// CIText is a PR's CI cell: result, age and notes.
+// CIText is a PR's CI cell: result, age and notes. A merged PR's is "merged".
 func CIText(p model.FixPR, now time.Time) string {
+	if p.Merged {
+		return "✓ merged"
+	}
 	var s string
 	switch p.CI.State {
 	case model.CINever:
@@ -116,9 +119,13 @@ func Age(d time.Duration) string {
 // Day is t's date, as "2 Jan".
 func Day(t time.Time) string { return t.Format("2 Jan") }
 
-// ForkText is an advisory's fork cell.
+// ForkText is an advisory's fork cell: "public" once it's fixed in public,
+// whether or not it still has a fork.
 func ForkText(a model.Advisory) string {
-	if a.Fork == "" {
+	switch {
+	case a.FixedInPublic():
+		return "public"
+	case a.Fork == "":
 		return ""
 	}
 	return "fork ✓"

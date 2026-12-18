@@ -24,6 +24,10 @@ const (
 	advisoryHelp = "enter Claude · b open advisory · c mark/unmark for CI · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
 	prHelp       = "enter Claude · b open PR · c run CI on this PR, even if green, or unmark it · t/B send to top/bottom of queue · x clear stuck runs · R report CI now · l checklist · p add to/remove from set · K/J move in set"
 	forkHelp     = " · f make fork"
+	// publicHelp and publicPRHelp are advisoryHelp and prHelp for an advisory
+	// fixed in public, whose CI runs upstream on every push.
+	publicHelp   = "enter Claude · b open advisory · l checklist · p add to/remove from set · K/J move in set"
+	publicPRHelp = "enter Claude · b open PR · l checklist · p add to/remove from set · K/J move in set"
 	screenHelp   = "↑↓ move · +/- more/fewer runs at once · S sort set · M rehearse merge · A Claude on set · r refresh · q quit"
 	// sectionsHelp replaces screenHelp's first key when there's more than one
 	// section to tab between.
@@ -42,10 +46,15 @@ func (m Model) help() []string {
 		return []string{screen}
 	}
 	rowHelp := advisoryHelp
-	if sel.kind == rowPR {
+	switch {
+	case sel.adv.FixedInPublic() && sel.kind == rowPR:
+		rowHelp = publicPRHelp
+	case sel.adv.FixedInPublic():
+		rowHelp = publicHelp
+	case sel.kind == rowPR:
 		rowHelp = prHelp
 	}
-	if sel.adv.Fork == "" {
+	if sel.adv.Fork == "" && !sel.adv.Public() {
 		rowHelp += forkHelp
 	}
 	return []string{rowHelp, screen}
@@ -116,6 +125,10 @@ func (m *Model) cancelStart() {
 
 // action applies a key to the selected row's advisory or PR.
 func (m Model) action(k string, sel row) (Model, tea.Cmd) {
+	if sel.adv.FixedInPublic() && slices.Contains([]string{"c", "t", "B", "R", "x"}, k) {
+		m.note(sel.adv.ID + " is fixed in public: its CI runs upstream on every push")
+		return m, nil
+	}
 	switch k {
 	case "c":
 		if sel.kind == rowPR {
@@ -140,15 +153,24 @@ func (m Model) action(k string, sel row) (Model, tea.Cmd) {
 			m.open(sel.adv.URL)
 		}
 	case "f":
-		if sel.adv.Fork == "" {
-			m.confirmFork = sel.adv.ID
-		}
+		m.forkKey(sel.adv)
 	case "l":
 		m.listID, m.listCursor = sel.adv.ID, 0
 	case "p", "J", "K":
 		m.setKey(k, sel.adv.ID)
 	}
 	return m, nil
+}
+
+// forkKey asks before making a fork for an advisory without one. A low
+// advisory never gets one: its fix is public.
+func (m *Model) forkKey(a model.Advisory) {
+	switch {
+	case a.Public():
+		m.note(a.ID + " is low severity: its fix goes in a public PR, not a fork")
+	case a.Fork == "":
+		m.confirmFork = a.ID
+	}
 }
 
 // setKey adds the advisory to the release set or removes it (p), or moves it

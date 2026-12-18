@@ -26,8 +26,9 @@ const (
 // pattern as the mirror's ghsa-ci-report.yaml.
 var testJob = regexp.MustCompile(`^((Windows )?Unit Tests|E2E Tests( \(|$)|E2E UI)`)
 
-// Facts reads mirror CI runs. It caches job logs, which never change once a
-// job completes.
+// Facts reads a repository's CI runs: the mirror's, or, for fixes made in
+// public, the upstream's. It caches job logs, which never change once a job
+// completes.
 type Facts struct {
 	c *github.Client
 	// logHTTP downloads job logs from the pre-signed URL GitHub redirects to. It
@@ -35,7 +36,7 @@ type Facts struct {
 	logHTTP   *http.Client
 	logCache  map[int64]string
 	jobsCache map[int64][]*github.WorkflowJob
-	// repo is the private mirror.
+	// repo is the repository whose runs it reads.
 	repo gh.Repo
 	mu   sync.Mutex
 }
@@ -49,16 +50,39 @@ func NewFacts(c *github.Client, logHTTP *http.Client, repo gh.Repo) *Facts {
 	return &Facts{c: c, repo: repo, logHTTP: logHTTP, logCache: map[int64]string{}, jobsCache: map[int64][]*github.WorkflowJob{}}
 }
 
+// For returns a Facts reading repo's CI runs with the same clients.
+func (f *Facts) For(repo gh.Repo) *Facts {
+	return NewFacts(f.c, f.logHTTP, repo)
+}
+
 // LatestCI returns the latest pull_request CI run on a mirror branch. recorded is
 // the base the tool triggered its own run against, if any; currentBase is the
 // mirror base branch's tip now.
 func (f *Facts) LatestCI(ctx context.Context, branch string, recorded model.RecordedBase, currentBase string) (model.CI, error) {
-	ci := model.CI{CurrentBaseSHA: currentBase}
 	runs, _, err := f.c.Actions.ListWorkflowRunsByFileName(ctx, f.repo.Owner, f.repo.Name, ciWorkflow,
 		&github.ListWorkflowRunsOptions{Branch: branch, Event: "pull_request", ListOptions: github.ListOptions{PerPage: 1}})
 	if err != nil {
-		return ci, fmt.Errorf("listing CI runs on %s: %w", branch, err)
+		return model.CI{CurrentBaseSHA: currentBase}, fmt.Errorf("listing CI runs on %s: %w", branch, err)
 	}
+	return f.latest(ctx, runs, recorded, currentBase)
+}
+
+// LatestCIForHead returns the latest pull_request CI run that tested head, for
+// a public PR, whose runs aren't on a branch of the repo. Nothing records the
+// base: a green run must show the base it merged. currentBase is the PR's base
+// branch's tip now.
+func (f *Facts) LatestCIForHead(ctx context.Context, head, currentBase string) (model.CI, error) {
+	runs, _, err := f.c.Actions.ListWorkflowRunsByFileName(ctx, f.repo.Owner, f.repo.Name, ciWorkflow,
+		&github.ListWorkflowRunsOptions{HeadSHA: head, Event: "pull_request", ListOptions: github.ListOptions{PerPage: 1}})
+	if err != nil {
+		return model.CI{CurrentBaseSHA: currentBase}, fmt.Errorf("listing CI runs of %s: %w", head, err)
+	}
+	return f.latest(ctx, runs, model.RecordedBase{}, currentBase)
+}
+
+// latest reads the first of runs, the latest, into a CI.
+func (f *Facts) latest(ctx context.Context, runs *github.WorkflowRuns, recorded model.RecordedBase, currentBase string) (model.CI, error) {
+	ci := model.CI{CurrentBaseSHA: currentBase}
 	if len(runs.WorkflowRuns) == 0 {
 		return ci, nil
 	}

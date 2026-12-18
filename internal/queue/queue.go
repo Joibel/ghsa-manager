@@ -27,8 +27,12 @@ func find(s *state.State, ghsa string) int {
 // their current head, main first. It skips PRs already queued, and any the
 // tool's own run is still testing on its current head. An advisory already in
 // the queue (waiting on runs it started, say) gets the rest added to its
-// entry. It returns false if nothing needed queueing.
+// entry. It returns false if nothing needed queueing, which is always so for
+// an advisory fixed in public: its CI runs upstream.
 func Mark(s *state.State, a model.Advisory) bool {
+	if a.FixedInPublic() {
+		return false
+	}
 	i := find(s, a.ID)
 	var pending []int
 	for _, p := range a.PRs { // the source orders PRs main first
@@ -195,6 +199,18 @@ func InFlight(s *state.State, mirrorInFlight int, countedAt time.Time) int {
 	return n
 }
 
+// unqueueable says why a queued advisory can't stay queued, or is "". ok is
+// false when it's no longer a draft.
+func unqueueable(a model.Advisory, ok bool) string {
+	switch {
+	case ok && a.FixedInPublic():
+		return "is now fixed in public, with CI upstream"
+	case !ok || a.Fork == "":
+		return "is no longer a draft with a fork"
+	}
+	return ""
+}
+
 // Reconcile drops queued and in-flight work that no longer exists in the
 // snapshot, retires flights whose run has finished, and gives up on flights
 // older than FlightTimeout. It returns notes for the screen.
@@ -207,8 +223,8 @@ func Reconcile(s *state.State, snap []model.Advisory, now time.Time) []string {
 	queue := s.Queue[:0]
 	for _, e := range s.Queue {
 		a, ok := byID[e.GHSA]
-		if !ok || a.Fork == "" {
-			notes = append(notes, e.GHSA+" is no longer a draft with a fork; dropped from the queue")
+		if why := unqueueable(a, ok); why != "" {
+			notes = append(notes, e.GHSA+" "+why+"; dropped from the queue")
 			continue
 		}
 		pending := e.Pending[:0]

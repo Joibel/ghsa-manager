@@ -91,7 +91,9 @@ func (c CI) BaseMoved() bool {
 	return c.MergedBaseSHA != "" && c.CurrentBaseSHA != "" && !shaMatch(c.MergedBaseSHA, c.CurrentBaseSHA)
 }
 
-// FixPR is an open fix PR in an advisory's temporary private fork.
+// FixPR is an open fix PR in an advisory's temporary private fork, or, for an
+// advisory fixed in public, an open or merged upstream PR linked from its
+// comments.
 type FixPR struct {
 	// CreatedAt is when the PR was opened.
 	CreatedAt time.Time
@@ -104,8 +106,15 @@ type FixPR struct {
 	Title   string
 	// StartError is why the tool couldn't start CI for this PR, if it couldn't.
 	StartError string
-	CI         CI
-	Number     int
+	// CherryPicks are the release branches its cherry-pick/X.Y labels ask
+	// for, as release-X.Y. Only public PRs carry them.
+	CherryPicks []string
+	CI          CI
+	Number      int
+	// Public is true for an upstream PR, false for one in the private fork.
+	Public bool
+	// Merged is true for a public PR that has merged.
+	Merged bool
 }
 
 // Vulnerability is one entry of an advisory's affected packages.
@@ -133,7 +142,11 @@ type ReleaseBranch struct {
 	GA bool
 }
 
-// Advisory is a draft security advisory and its fork's fix PRs.
+// SeverityLow is the severity whose advisories are fixed in public.
+const SeverityLow = "low"
+
+// Advisory is a draft security advisory and its fix PRs: its fork's, or, once
+// it's fixed in public, the upstream PRs its comments link to.
 type Advisory struct {
 	// CreatedAt orders the screen: oldest advisory first.
 	CreatedAt time.Time
@@ -142,7 +155,12 @@ type Advisory struct {
 	URL       string
 	// Fork is the temporary private fork's full name; "" when there is none.
 	Fork string
-	PRs  []FixPR
+	// Severity is GitHub's severity word: low, medium, high or critical.
+	Severity string
+	// PRRepo is the repository its PRs are in: the fork, or the upstream once
+	// it's fixed in public.
+	PRRepo string
+	PRs    []FixPR
 	// Description is the advisory's body text.
 	Description string
 	CVSSVector  string
@@ -150,6 +168,20 @@ type Advisory struct {
 	Vulns       []Vulnerability
 	Credits     []Credit
 	CVSSScore   float64
+}
+
+// Public reports whether the advisory is worked on in public: a low
+// advisory's fix is a public upstream PR, not one in a private fork.
+func (a Advisory) Public() bool { return a.Severity == SeverityLow }
+
+// FixedInPublic reports whether the advisory's fix PRs are public upstream PRs.
+func (a Advisory) FixedInPublic() bool {
+	for _, p := range a.PRs {
+		if p.Public {
+			return true
+		}
+	}
+	return false
 }
 
 // shaMatch reports whether two SHAs name the same commit, allowing either to be

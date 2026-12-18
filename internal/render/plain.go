@@ -24,7 +24,11 @@ const (
 	// a set row's fork cell is setExtra columns further right.
 	prIndent = 45
 	setExtra = 3 + MergeWidth + 1
-	prRow    = "%-12s #%-3d %-15s %-30s %s"
+	prRow    = "%-12s %-4s %-*s %-30s %s"
+	// numberWidth and authorWidth are the PR and AUTHOR cells' widths. A
+	// longer number, such as a public PR's, takes its room from AUTHOR.
+	numberWidth = 4
+	authorWidth = 15
 	// stateCol is where an advisory row's STATE cell starts, StateWidth its
 	// width; a set row's is setStateExtra columns further right, after POS.
 	stateCol      = 25
@@ -167,7 +171,9 @@ func PRLine(p model.FixPR, now time.Time, inSet bool, mark string) string {
 	if inSet {
 		lead += strings.Repeat(" ", setExtra-setStateExtra)
 	}
-	return lead + fmt.Sprintf(prRow, p.Base, p.Number, Truncate(p.Author, 15), CIText(p, now), ReviewsText(p))
+	num := fmt.Sprintf("#%d", p.Number)
+	author := authorWidth - max(0, len(num)-numberWidth)
+	return lead + fmt.Sprintf(prRow, p.Base, num, author, Truncate(p.Author, author), CIText(p, now), ReviewsText(p))
 }
 
 // writeAdvisory writes an advisory's row and its PR rows. set is nil for a

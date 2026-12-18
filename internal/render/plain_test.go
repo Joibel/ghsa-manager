@@ -55,6 +55,29 @@ func TestPlain(t *testing.T) {
 	assert.Equal(t, want, buf.String())
 }
 
+// A low advisory fixed in public shows "public" for its fork, and its PRs'
+// longer numbers take their room from AUTHOR, so CI stays in its column.
+func TestPlainPublic(t *testing.T) {
+	var buf bytes.Buffer
+	snap := source.Snapshot{FetchedAt: fetchedAt(), Advisories: []model.Advisory{
+		{ID: "GHSA-pppp-pppp-pppp", Severity: model.SeverityLow, Fork: "o/r", PRs: []model.FixPR{
+			{Number: 12345, Base: "main", HeadSHA: h1, Public: true, Author: "mallory-the-fixer"},
+			{Number: 12347, Base: "release-4.1", HeadSHA: h1, Public: true, Merged: true},
+		}},
+		{ID: "GHSA-qqqq-qqqq-qqqq", Severity: model.SeverityLow, Fork: "o/q"},
+		{ID: "GHSA-ffff-ffff-ffff", Severity: model.SeverityLow},
+	}}
+	require.NoError(t, Plain(&buf, snap, nil, Checklists(snap, nil, 2), nil, nil))
+	want := ` Q  GHSA                 STATE          REL  BRANCH       PR   AUTHOR          CI                             REVIEWS
+ ·  GHSA-pppp-pppp-pppp  needs CI       0/6  public
+                                             main         #12345 mallory-the-… never
+                                             release-4.1  #12347               ✓ merged
+ ·  GHSA-qqqq-qqqq-qqqq  move public    0/6  fork ✓
+ ·  GHSA-ffff-ffff-ffff  no public PR   0/6
+`
+	assert.Equal(t, want, buf.String())
+}
+
 func TestCIText(t *testing.T) {
 	now := fetchedAt()
 	assert.Equal(t, "never", CIText(model.FixPR{HeadSHA: h1}, now))

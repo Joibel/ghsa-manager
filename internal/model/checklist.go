@@ -55,6 +55,9 @@ type BranchLine struct {
 	Branch string
 	PR     int // 0 = missing
 	Waived bool
+	// CherryPick is true when PR is a public PR to another branch, labelled to
+	// be cherry-picked to this one.
+	CherryPick bool
 }
 
 // ItemResult is one evaluated checklist item.
@@ -180,7 +183,8 @@ func branchesResult(a Advisory, rel []ReleaseBranch, supported int, c Checks) It
 	}
 	for _, b := range names {
 		res.Expected[b] = true
-		line := BranchLine{Branch: b, PR: prFor(a, b)}
+		line := BranchLine{Branch: b}
+		line.PR, line.CherryPick = prFor(a, b)
 		_, line.Waived = c.Waived[branchWaiver(b)]
 		if line.PR == 0 && !line.Waived {
 			res.State = ItemOpen
@@ -197,14 +201,21 @@ func branchesResult(a Advisory, rel []ReleaseBranch, supported int, c Checks) It
 	return res
 }
 
-// prFor returns the number of the first fix PR to branch, or 0.
-func prFor(a Advisory, branch string) int {
+// prFor returns the number of the first fix PR to branch, or 0. Failing that,
+// a public PR labelled to be cherry-picked to branch covers it, and the bool
+// says so.
+func prFor(a Advisory, branch string) (int, bool) {
 	for _, p := range a.PRs {
 		if p.Base == branch {
-			return p.Number
+			return p.Number, false
 		}
 	}
-	return 0
+	for _, p := range a.PRs {
+		if slices.Contains(p.CherryPicks, branch) {
+			return p.Number, true
+		}
+	}
+	return 0, false
 }
 
 // noRanges reports whether no vulnerability has a range set.
@@ -294,7 +305,7 @@ func (c *Checks) toggleBranch(a Advisory, rel []ReleaseBranch, supported int, br
 		return
 	}
 	names, _ := expectedBranches(a, rel, supported)
-	if !slices.Contains(names, branch) || prFor(a, branch) != 0 {
+	if n, _ := prFor(a, branch); !slices.Contains(names, branch) || n != 0 {
 		return
 	}
 	key := branchWaiver(branch)

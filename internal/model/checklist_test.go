@@ -108,6 +108,22 @@ func TestExpectedBranches(t *testing.T) {
 		assert.Equal(t, []BranchLine{{Branch: "main", PR: 1}}, r.Branches)
 	})
 
+	t.Run("a public PR's cherry-pick label covers its branch", func(t *testing.T) {
+		a := vulnAdvisory(">= 4.0.0, < 4.0.7")
+		a.Severity = SeverityLow
+		a.PRs = []FixPR{
+			{Number: 12345, Base: "main", Public: true, CherryPicks: []string{"release-4.0", "release-4.1"}},
+			{Number: 12346, Base: "release-4.2", Public: true},
+		}
+		r := result(t, Evaluate(a, releases(), 2, Checks{}), ItemBranches)
+		assert.Equal(t, ItemDone, r.State)
+		assert.Equal(t, []BranchLine{
+			{Branch: "main", PR: 12345},
+			{Branch: "release-4.2", PR: 12346},
+			{Branch: "release-4.0", PR: 12345, CherryPick: true},
+		}, r.Branches)
+	})
+
 	t.Run("no affected versions", func(t *testing.T) {
 		a := withPRs(Advisory{ID: "GHSA-a", Fork: "o/r"}, "main")
 		r := result(t, Evaluate(a, releases(), 2, Checks{}), ItemBranches)

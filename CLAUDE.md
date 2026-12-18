@@ -12,7 +12,10 @@ every tool. Run `lefthook install` once per clone.
 
 ## Security rules
 
-Everything this tool touches is embargoed security work.
+Everything this tool touches is embargoed security work, except one thing: a low-severity
+advisory's fix is worked on in an ordinary public upstream PR (Alan's decision, 2026-12-18; see
+`docs/superpowers/specs/2026-12-18-public-low-advisories-design.md`). The advisory itself still
+stays private. Public text never names the GHSA, the reporter or the proof of concept.
 
 - Only talk to `api.github.com`, `github.com`, and git over SSH to the private mirror
   (configured as `mirror`). No other services, no telemetry. The one exception is the
